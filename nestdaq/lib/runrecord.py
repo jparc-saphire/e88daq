@@ -42,11 +42,19 @@ def now_iso():
     return datetime.now(JST).isoformat(timespec='seconds')
 
 
-def sha256_file(path, chunk=1 << 20):
+def sha256_file(path, chunk=1 << 20, pause=None, every=256):
+    """SHA-256 of a file. With pause, call it before the first block and then every `every` blocks (it may sleep)."""
     h = hashlib.sha256()
     with open(path, 'rb') as f:
-        while block := f.read(chunk):
+        n = 0
+        while True:
+            if pause is not None and n % every == 0:
+                pause()
+            block = f.read(chunk)
+            if not block:
+                break
             h.update(block)
+            n += 1
     return h.hexdigest()
 
 
@@ -345,7 +353,8 @@ def missing_required(rec):
 
 def finish(context, run_number, reason='normal', hash_inline=False):
     """Complete the entry of a run (COMPLETE). Returns (path, problems). The SHA-256 of a large run file is computed
-    by a detached process that rewrites the entry when the file is stable."""
+    by a detached process (lowest priority) that rewrites the entry when the file is closed, reading it only while no
+    other run is written."""
     data_dir = Path(context['data_dir'])
     path = entry_path(data_dir, run_number)
     problems = []
@@ -388,26 +397,53 @@ def finish(context, run_number, reason='normal', hash_inline=False):
         if hash_inline:
             hash_run_file(path)
         else:
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'hash', str(path)], start_new_session=True,
+            # Lowest CPU and disk priority: the hasher reads the whole run file again while the DAQ may be writing.
+            command = [sys.executable, str(Path(__file__).resolve()), 'hash', str(path)]
+            if shutil.which('ionice'):
+                command = ['ionice', '-c3'] + command
+            subprocess.Popen(command, start_new_session=True, preexec_fn=lambda: os.nice(19),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return path, problems + [f'missing: {x}' for x in missing]
 
 
-def is_open(path):
-    """Whether any process of this user has the file open (a process of another user cannot be looked at)."""
-    path = str(path)
+def open_files(match):
+    """Paths that a process of this user has open and for which match(path) is true (a process of another user
+    cannot be looked at)."""
+    found = set()
     for fd_dir in Path('/proc').glob('[0-9]*/fd'):
         try:
             for fd in fd_dir.iterdir():
-                if os.readlink(fd) == path:
-                    return True
+                target = os.readlink(fd)
+                if match(target):
+                    found.add(target)
         except OSError:
             continue
-    return False
+    return found
 
 
-def hash_run_file(entry, poll=0.5, timeout=1800):
-    """Fill file.size_bytes and file.sha256 of an entry once no process has the run file open (the FileSink has closed it)."""
+def is_open(path):
+    """Whether any process of this user has the file open."""
+    path = str(path)
+    return bool(open_files(lambda target: target == path))
+
+
+def other_run_open(run_file):
+    """Whether a process of this user writes a run file (runNNNNNN*.dat) of another run in the same directory:
+    a run is in progress."""
+    run_file = Path(run_file)
+    prefix, own = str(run_file.parent) + os.sep, run_file.name[:9]
+    def match(target):
+        name = target[len(prefix):]
+        return target.startswith(prefix) and re.fullmatch(r'run\d{6}.*\.dat', name) is not None and name[:9] != own
+    return bool(open_files(match))
+
+
+def hash_run_file(entry, poll=1.0, timeout=1800, run_poll=5.0):
+    """Fill file.size_bytes and file.sha256 of an entry once no process has the run file open (the FileSink has closed it).
+
+    The file is read again in full, through the same disk (and network file system) that the next run writes to, so
+    the reading pauses while a run file of another run is open and resumes when it is closed: the hash advances
+    between runs."""
     entry = Path(entry)
     rec = yaml.safe_load(entry.read_text())
     run_file = Path(rec['file']['locator'].split(':', 1)[-1])
@@ -419,7 +455,10 @@ def hash_run_file(entry, poll=0.5, timeout=1800):
         rec['file']['sha256_state'] = 'timeout: the run file was still open'
         write_yaml_atomic(entry, no_nulls(rec))
         return
-    digest = sha256_file(run_file)
+    def pause():
+        while other_run_open(run_file):
+            time.sleep(run_poll)
+    digest = sha256_file(run_file, pause=pause)
     rec = yaml.safe_load(entry.read_text())  # re-read: the entry may have been edited meanwhile
     rec['file'].update(sha256=digest, size_bytes=run_file.stat().st_size, sha256_state='done')
     rec['record']['missing_required'] = missing_required(rec)

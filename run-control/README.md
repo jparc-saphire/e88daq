@@ -126,8 +126,10 @@ not known is the string `UNBOUND`, never empty and never a guess; what the shift
   whether its links were ready. `trigger.hul_trigger.firmware` is the HUL firmware version (`--hul-trgctl`, a read only access), and its
   parameter files are named from the last `trgctl.py write` (`--hul-state`; writes made by hand with the upstream programs are not seen).
 - `file` names the run file. The FileSink writes the trailer and closes the file a moment after STOP, so the size and the SHA-256 are
-  filled in a little later by a detached process that waits until no process has the file open (the entry shows
-  `sha256_state: pending` until then). If that process is lost, `python3 nestdaq/lib/runrecord.py hash <entry>` does it by hand.
+  filled in later by a detached process that waits until no process has the file open (the entry shows
+  `sha256_state: pending` until then). It reads the whole file again at the lowest CPU and disk priority, and pauses while a run
+  file of another run is open, so that it does not slow down the writing of the next run: with runs back to back the hash
+  advances between runs. If that process is lost, `python3 nestdaq/lib/runrecord.py hash <entry>` does it by hand.
 - A failure to record never stops a run: it is listed in `record.problems`, and in the hook record of `hooks.jsonl`.
 - Not recorded yet: the mezzanine settings of the HR-TDC boards (bypass, ToT filter), the E16 run number, slow control, the scan of the
   run file (`file_scan`), and the shift's selections before a run (the run cannot be refused for missing ones yet).

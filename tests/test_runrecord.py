@@ -168,6 +168,44 @@ class RunRecordTests(unittest.TestCase):
             self.assertTrue(runrecord.is_open(p))
         self.assertFalse(runrecord.is_open(p))
 
+    def test_other_run_open_sees_only_files_of_other_runs(self):
+        data = self.d / 'data'
+        mine = data / 'run000123.dat'; mine.write_bytes(b'1')
+        with open(data / 'run000123_sc.dat', 'wb'), open(self.d / 'run000124.dat', 'wb'):
+            self.assertFalse(runrecord.other_run_open(mine))   # this run's side output, or another directory
+        with open(data / 'run000124_sc.dat', 'wb'):
+            self.assertTrue(runrecord.other_run_open(mine))
+        with open(data / 'run000124.dat', 'wb'):
+            self.assertTrue(runrecord.other_run_open(mine))
+        self.assertFalse(runrecord.other_run_open(mine))
+
+    def test_hash_pauses_while_another_run_is_written(self):
+        import threading, time
+        runrecord.start(self.ctx, 123); run_file = self.d / 'data/run000123.dat'
+        run_file.write_bytes(b'abc')
+        runrecord.finish(self.ctx, 123, hash_inline=False)
+        # finish() started the detached hasher: wait until it is done, then hash again inline under a running "next run".
+        for _ in range(100):
+            if self.entry()['file'].get('sha256_state') == 'done':
+                break
+            time.sleep(0.2)
+        path = runrecord.entry_path(self.d / 'data', 123)
+        rec = self.entry(); rec['file'].update(sha256=runrecord.UNBOUND, sha256_state='pending')
+        runrecord.write_yaml_atomic(path, rec)
+        nxt = open(self.d / 'data/run000124.dat', 'wb')
+        t = threading.Thread(target=runrecord.hash_run_file, args=(path,), kwargs={'poll': 0.05, 'run_poll': 0.05})
+        t.start(); time.sleep(0.5)
+        self.assertTrue(t.is_alive()); self.assertEqual(self.entry()['file']['sha256_state'], 'pending')
+        nxt.close(); t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual((self.entry()['file']['sha256'], self.entry()['file']['sha256_state']), (sha(b'abc'), 'done'))
+
+    def test_sha256_file_calls_pause_per_blocks(self):
+        p = self.d / 'x.bin'; p.write_bytes(b'z' * 10)
+        calls = []
+        self.assertEqual(runrecord.sha256_file(p, chunk=2, pause=lambda: calls.append(1), every=2), sha(b'z' * 10))
+        self.assertEqual(len(calls), 3)   # before blocks 0, 2, 4 (5 blocks)
+
     def test_no_empty_values_and_a_compact_release(self):
         ctx = dict(self.ctx, software={'e88daq_tag': None, 'binaries_sha256': {'X': None}},
                    release={'tag': None, 'commit': 'a' * 40, 'changes': [' M a.py', '?? b.py'], 'submodules': {}, 'submodule_problems': [],
