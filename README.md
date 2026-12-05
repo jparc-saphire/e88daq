@@ -31,6 +31,7 @@ e88daq/
 ├── online-analyzer/   online analyzer (submodule, pinned)
 ├── tools/             offline checks of captured data
 ├── tests/             unit tests (no board needed)
+├── docs/logbook/      dated summaries of data taking and DAQ checks
 ├── manifests/         pinned versions of upstream software
 └── config/            configuration templates (*.example)
 ```
