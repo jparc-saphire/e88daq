@@ -36,6 +36,8 @@ UNBOUND = 'UNBOUND'
 SCHEMA_VERSION = 1
 JST = timezone(timedelta(hours=9))
 CONTEXT = 'session-context.json'
+ACTIVE = '.daq-active'          # in the data directory: a run is being taken (see mark_active)
+ACTIVE_MAX_AGE = 24 * 3600      # an older mark is taken as left over by a crashed session and ignored
 
 
 def now_iso():
@@ -216,6 +218,48 @@ def hul_state(state_dir):
     return states
 
 
+def mark_active(data_dir, session):
+    """Mark in the data directory that a run is being taken (written by the RUN hook before the data flow starts).
+
+    Processes that read the data disk (the run file hasher of this module, and anything else that looks at the mark)
+    pause while it is there, so that the run is written at the full speed of the disk. It is removed when the run file
+    of the run is closed (by the hasher), when a run ends without a run file, and when the session ends."""
+    data_dir = Path(data_dir)
+    info = {'token': os.urandom(8).hex(), 'session': str(session), 'host': socket.gethostname(), 'time': time.time(),
+            'time_iso': now_iso()}
+    fd, tmp = tempfile.mkstemp(dir=data_dir, prefix='.daq-active.', suffix='.tmp')
+    with os.fdopen(fd, 'w') as f:
+        json.dump(info, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, data_dir / ACTIVE)
+    return info
+
+
+def daq_active(data_dir, max_age=ACTIVE_MAX_AGE):
+    """The mark of mark_active, or None (no mark, unreadable, or older than max_age)."""
+    try:
+        info = json.loads((Path(data_dir) / ACTIVE).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(info, dict) or time.time() - info.get('time', 0) > max_age:
+        return None
+    return info
+
+
+def clear_active(data_dir, token=None, session=None):
+    """Remove the mark if it is the one given (by token or session); a newer mark (the next run) is left. Returns
+    whether it was removed."""
+    info = daq_active(data_dir, max_age=float('inf'))
+    if info is None or (token is not None and info.get('token') != token) \
+            or (session is not None and info.get('session') != str(session)):
+        return False
+    try:
+        (Path(data_dir) / ACTIVE).unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def load_context(output):
     return json.loads((Path(output) / CONTEXT).read_text())
 
@@ -363,6 +407,8 @@ def finish(context, run_number, reason='normal', hash_inline=False):
     rec = yaml.safe_load(path.read_text())
     if rec['record'].get('status') == 'COMPLETE':
         return path, []
+    active = daq_active(data_dir)
+    token = active.get('token') if active and active.get('session') == str(context.get('session')) else None
     rec['run']['stop_time'] = now_iso()
     rec['run']['stop_reason'] = reason
     started = rec['run'].pop('_started_epoch', None)
@@ -393,12 +439,16 @@ def finish(context, run_number, reason='normal', hash_inline=False):
     rec['record']['missing_required'] = missing
     rec['record']['status'] = 'COMPLETE'
     write_yaml_atomic(path, no_nulls(rec))
-    if run_file.is_file():
+    if not run_file.is_file():
+        if token:
+            clear_active(data_dir, token=token)
+    else:
         if hash_inline:
-            hash_run_file(path)
+            hash_run_file(path, active_token=token)
         else:
             # Lowest CPU and disk priority: the hasher reads the whole run file again while the DAQ may be writing.
-            command = [sys.executable, str(Path(__file__).resolve()), 'hash', str(path)]
+            # It also removes the run mark once the FileSink has closed the file (the end of the writing of this run).
+            command = [sys.executable, str(Path(__file__).resolve()), 'hash', str(path)] + (['--active-token', token] if token else [])
             if shutil.which('ionice'):
                 command = ['ionice', '-c3'] + command
             subprocess.Popen(command, start_new_session=True, preexec_fn=lambda: os.nice(19),
@@ -438,27 +488,37 @@ def other_run_open(run_file):
     return bool(open_files(match))
 
 
-def hash_run_file(entry, poll=1.0, timeout=1800, run_poll=5.0):
+def hash_run_file(entry, poll=1.0, timeout=1800, run_poll=2.0, active_token=None, chunk=1 << 20):
     """Fill file.size_bytes and file.sha256 of an entry once no process has the run file open (the FileSink has closed it).
 
-    The file is read again in full, through the same disk (and network file system) that the next run writes to, so
-    the reading pauses while a run file of another run is open and resumes when it is closed: the hash advances
-    between runs."""
+    With active_token, the run mark of that run (mark_active) is removed once the file is closed. The file is read again
+    in full, through the same disk (and network file system) that the next run writes to, so the reading gives way to
+    the DAQ: it pauses while a run mark is there (checked every 32 blocks of 1 MiB; the RUN hook writes the mark before
+    the data flow starts) or a run file of another run is open (checked every 256 blocks), and resumes after."""
     entry = Path(entry)
     rec = yaml.safe_load(entry.read_text())
     run_file = Path(rec['file']['locator'].split(':', 1)[-1])
+    data_dir = run_file.parent
     end = time.time() + timeout
     while is_open(run_file) and time.time() < end:
         time.sleep(poll)
-    if is_open(run_file):
+    still_open = is_open(run_file)
+    if active_token:
+        clear_active(data_dir, token=active_token)
+    if still_open:
         rec = yaml.safe_load(entry.read_text())
         rec['file']['sha256_state'] = 'timeout: the run file was still open'
         write_yaml_atomic(entry, no_nulls(rec))
         return
+    blocks = [0]
+    def busy():
+        n = blocks[0]
+        return daq_active(data_dir) is not None or (n % 256 == 0 and other_run_open(run_file))
     def pause():
-        while other_run_open(run_file):
+        while busy():
             time.sleep(run_poll)
-    digest = sha256_file(run_file, pause=pause)
+        blocks[0] += 32
+    digest = sha256_file(run_file, chunk=chunk, pause=pause, every=32)
     rec = yaml.safe_load(entry.read_text())  # re-read: the entry may have been edited meanwhile
     rec['file'].update(sha256=digest, size_bytes=run_file.stat().st_size, sha256_state='done')
     rec['record']['missing_required'] = missing_required(rec)
@@ -476,11 +536,14 @@ def finish_open(context, reason='error'):
         if rec['record'].get('status') == 'PARTIAL' and rec['record'].get('session') == context.get('session'):
             finish(context, rec['run']['run_number'], reason=reason, hash_inline=True)
             done.append(p.name)
+    clear_active(context['data_dir'], session=context.get('session'))  # the session has ended: no run is being taken
     return done
 
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == 'hash':
         hash_run_file(sys.argv[2])
+    elif len(sys.argv) == 5 and sys.argv[1] == 'hash' and sys.argv[3] == '--active-token':
+        hash_run_file(sys.argv[2], active_token=sys.argv[4])
     else:
-        sys.exit('usage: runrecord.py hash <run list entry>')
+        sys.exit('usage: runrecord.py hash <run list entry> [--active-token TOKEN]')

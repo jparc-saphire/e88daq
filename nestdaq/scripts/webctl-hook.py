@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run-control hook called by daq-webctl around RUN and STOP (see run-timeframe-chain.py --webctl).
 
-pre-run   remember how many TCP connections every sampler has logged so far
+pre-run   mark in the data directory that a run is being taken (<data dir>/.daq-active, see runrecord.mark_active),
+          and remember how many TCP connections every sampler has logged so far
 post-run  wait until every sampler logs a new TCP connection, then switch the root HBF on
 pre-stop  switch the root HBF off before STOP is published
 post-stop record only
@@ -66,6 +67,22 @@ def run_record(event, output, port, record):
         info['error'] = str(exc)
 
 
+def mark_run(output, record):
+    """Write the run mark in the data directory (runrecord.mark_active) before the data flow starts, so that the run
+    file hasher and other readers of the data disk give way. Only for sessions that write run files; a failure is
+    recorded, never raised."""
+    if not (output / runrecord.CONTEXT).is_file():
+        return
+    try:
+        context = runrecord.load_context(output)
+        if context.get('no_file'):
+            return
+        info = runrecord.mark_active(context['data_dir'], context.get('session'))
+        record['daq_active'] = {'token': info['token']}
+    except Exception as exc:  # noqa: BLE001 - the run must go on
+        record['daq_active'] = {'error': str(exc)}
+
+
 def tcp_counts(output, inputs):
     counts = {}
     for name in inputs:
@@ -97,6 +114,7 @@ def main():
     record = {'event': a.event, 'time': time.time()}
     try:
         if a.event == 'pre-run':
+            mark_run(a.output, record)
             record['tcp_before'] = tcp_counts(a.output, a.inputs)
             state_file.write_text(json.dumps(record['tcp_before']))
         elif a.event == 'post-run' and a.set_hbfstate:

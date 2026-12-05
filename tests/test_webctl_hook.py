@@ -97,6 +97,25 @@ class RunRecordHookTests(unittest.TestCase):
         self.assertEqual(self.entry()['file']['size_bytes'], 4)
         rows = [json.loads(x) for x in (self.d / 'out/hooks.jsonl').read_text().splitlines()]
         self.assertEqual(rows[0]['runrecord']['run_number'], 31); self.assertEqual(rows[1]['runrecord']['run_number'], 31)
+    def test_run_mark_from_pre_run_until_the_run_file_is_closed(self):
+        import time
+        (self.d / 'out/session-context.json').write_text(json.dumps(self.ctx)); port = str(self.redis.port)
+        mark = self.d / 'data/.daq-active'
+        self.assertEqual(hook(self.d / 'out', 'pre-run', '--redis-port', port).returncode, 0)
+        token = json.loads(mark.read_text())['token']
+        self.assertEqual(json.loads((self.d / 'out/hooks.jsonl').read_text().splitlines()[0])['daq_active'], {'token': token})
+        hook(self.d / 'out', 'post-run', '--redis-port', port)
+        (self.d / 'data/run000031.dat').write_bytes(b'data')
+        hook(self.d / 'out', 'post-stop', '--redis-port', port)
+        for _ in range(50):  # the hasher removes the mark once the file is closed, then hashes
+            if self.entry()['file'].get('sha256_state') == 'done':
+                break
+            time.sleep(0.2)
+        self.assertFalse(mark.exists()); self.assertEqual(self.entry()['file']['size_bytes'], 4)
+    def test_no_run_mark_without_run_files(self):
+        (self.d / 'out/session-context.json').write_text(json.dumps(dict(self.ctx, no_file=True)))
+        self.assertEqual(hook(self.d / 'out', 'pre-run').returncode, 0)
+        self.assertFalse((self.d / 'data/.daq-active').exists())
     def test_without_a_context_nothing_is_recorded(self):
         self.assertEqual(hook(self.d / 'out', 'post-run', '--redis-port', str(self.redis.port)).returncode, 0)
         row = json.loads((self.d / 'out/hooks.jsonl').read_text())

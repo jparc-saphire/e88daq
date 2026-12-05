@@ -206,6 +206,43 @@ class RunRecordTests(unittest.TestCase):
         self.assertEqual(runrecord.sha256_file(p, chunk=2, pause=lambda: calls.append(1), every=2), sha(b'z' * 10))
         self.assertEqual(len(calls), 3)   # before blocks 0, 2, 4 (5 blocks)
 
+    def test_run_mark_is_removed_only_by_its_own_run_or_session(self):
+        data = self.d / 'data'
+        first = runrecord.mark_active(data, 's1')
+        self.assertEqual(runrecord.daq_active(data)['token'], first['token'])
+        second = runrecord.mark_active(data, 's1')                      # the next run of the session
+        self.assertFalse(runrecord.clear_active(data, token=first['token']))
+        self.assertFalse(runrecord.clear_active(data, session='s2'))
+        self.assertTrue(runrecord.clear_active(data, token=second['token']))
+        self.assertIsNone(runrecord.daq_active(data))
+        runrecord.mark_active(data, 's1')
+        self.assertIsNone(runrecord.daq_active(data, max_age=-1))      # a mark left by a crash expires
+        self.assertTrue(runrecord.clear_active(data, session='s1'))
+
+    def test_hash_gives_way_to_the_run_mark(self):
+        import threading, time
+        runrecord.start(self.ctx, 123); run_file = self.d / 'data/run000123.dat'; run_file.write_bytes(b'q' * 5000)
+        path = runrecord.entry_path(self.d / 'data', 123)
+        rec = self.entry(); rec['file'] = {'locator': f'h:{run_file}', 'sha256': runrecord.UNBOUND, 'size_bytes': runrecord.UNBOUND,
+                                           'sha256_state': 'pending'}
+        runrecord.write_yaml_atomic(path, rec)
+        nxt = runrecord.mark_active(self.d / 'data', 'next session')   # the next run starts
+        t = threading.Thread(target=runrecord.hash_run_file, args=(path,), kwargs={'poll': 0.05, 'run_poll': 0.05, 'chunk': 100})
+        t.start(); time.sleep(0.5)
+        self.assertTrue(t.is_alive()); self.assertEqual(self.entry()['file']['sha256_state'], 'pending')
+        runrecord.clear_active(self.d / 'data', token=nxt['token']); t.join(5)
+        self.assertFalse(t.is_alive()); self.assertEqual(self.entry()['file']['sha256'], sha(b'q' * 5000))
+
+    def test_finish_without_a_run_file_and_finish_open_remove_the_mark(self):
+        data = self.d / 'data'
+        runrecord.start(self.ctx, 10); runrecord.mark_active(data, self.ctx['session'])
+        runrecord.finish(dict(self.ctx, no_file=True), 10)
+        self.assertIsNone(runrecord.daq_active(data))
+        runrecord.start(self.ctx, 11); runrecord.mark_active(data, self.ctx['session'])
+        (data / 'run000011.dat').write_bytes(b'x')
+        runrecord.finish_open(self.ctx)
+        self.assertIsNone(runrecord.daq_active(data)); self.assertEqual(self.entry(11)['file']['sha256_state'], 'done')
+
     def test_no_empty_values_and_a_compact_release(self):
         ctx = dict(self.ctx, software={'e88daq_tag': None, 'binaries_sha256': {'X': None}},
                    release={'tag': None, 'commit': 'a' * 40, 'changes': [' M a.py', '?? b.py'], 'submodules': {}, 'submodule_problems': [],
