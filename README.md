@@ -22,7 +22,7 @@ e88daq/
 │   ├── webctl/        controller page served by daq-webctl (based on the NestDAQ page)
 │   ├── lib/           Python helpers shared by the scripts (TF/STF format, run file names)
 │   └── topology/      device chains for other board setups
-├── run-control/       board checks, HR-TDC preparation, and runs (daqctl.py)
+├── run-control/       board checks, HR-TDC preparation, runs (daqctl.py), and the disk guard
 ├── amaneq/            AMANEQ control tools (pinned build) and board settings
 ├── hul/
 │   ├── trigger/       HUL trigger parameters and register tools
