@@ -143,6 +143,47 @@ class ControllerApiTests(unittest.TestCase):
             time.sleep(0.2)
             self.assertFalse(s.recording()['session_running'])
 
+    def test_recording_does_not_wait_for_a_slow_data_directory(self):
+        """A stat on a network file system can block while a large run file is written: the reply must not wait."""
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            s, out = self.session(d)
+            try:
+                data = pathlib.Path(d) / 'data'
+                (data / 'run000018.dat').write_bytes(b'x' * 100)
+                self.assertEqual(s.recording()['bytes'], 100)
+                self.assertFalse(s.recording()['stale'])
+                release = threading.Event()
+                real = m.Sessions._scan_run_files
+                def slow(self_, key):
+                    release.wait(10); real(self_, key)
+                with patch.object(m.Sessions, '_scan_run_files', slow), patch.object(m, 'RECORDING_WAIT', 0.1):
+                    (data / 'run000018.dat').write_bytes(b'x' * 200)
+                    t = time.monotonic(); r = s.recording()
+                    self.assertLess(time.monotonic() - t, 1)
+                    self.assertTrue(r['stale']); self.assertEqual(r['bytes'], 100)   # the last result
+                    r = s.recording()                                                 # no second worker meanwhile
+                    self.assertTrue(r['stale'])
+                    release.set()
+                    s.recording_scan.join(5)
+                r = s.recording()
+                self.assertFalse(r['stale']); self.assertEqual(r['bytes'], 200)
+            finally:
+                s.proc.kill(); s.proc.wait()
+
+    def test_recording_checking_before_the_first_result(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            s, out = self.session(d)
+            release = threading.Event()
+            try:
+                with patch.object(m.Sessions, '_scan_run_files', lambda self_, key: release.wait(10)), \
+                        patch.object(m, 'RECORDING_WAIT', 0.1):
+                    r = s.recording()
+                    self.assertTrue(r['checking']); self.assertFalse(r['exists']); self.assertNotIn('file', r)
+            finally:
+                release.set(); s.proc.kill(); s.proc.wait()
+
     def test_recording_no_file(self):
         with tempfile.TemporaryDirectory() as d:
             s, out = self.session(d, no_file=True, with_settings=False)  # the launcher skips the filter

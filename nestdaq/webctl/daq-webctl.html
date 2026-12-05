@@ -599,7 +599,15 @@
             if (r.no_file) { box.className = 'nofile'; box.innerHTML = 'NOT SAVING DATA<small>This session writes no run file (started with "Do not write data files"). Start a new session to save data.</small>'; return; }
             if (!r.session_running) { box.className = 'unknown'; box.innerHTML = 'Data saving: no session is running'; return; }
             if (ServiceRunning('FileSink')) {
-                if (r.exists) {
+                if (r.checking) {
+                    box.className = 'unknown';
+                    box.innerHTML = 'Data saving: looking at the run file&hellip;<small>The data directory is slow to answer (it can be while a large run is written).</small>';
+                } else if (r.exists && r.stale) {
+                    // The last look is old: the file size and time are from then, so do not judge from them.
+                    box.className = 'saving';
+                    box.innerHTML = 'SAVING DATA &rarr; ' + r.file + ' &nbsp; at least ' + FormatBytes(r.bytes) +
+                        '<small>Size as of ' + Math.round(r.checked_seconds_ago) + ' s ago: the data directory is slow to answer (it can be while a large run is written).</small>';
+                } else if (r.exists) {
                     const age = r.seconds_since_write;
                     box.className = age > 10 ? 'warn' : 'saving';
                     box.innerHTML = 'SAVING DATA &rarr; ' + r.file + ' &nbsp; ' + FormatBytes(r.bytes) +

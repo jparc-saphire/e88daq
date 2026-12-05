@@ -16,7 +16,10 @@ Configuration (a bash file, see config/session.env.example):
                     Usually daqctl.py prepare, which initializes only the boards that are not READY
 
 For the controller page of the running session (nestdaq/webctl/daq-webctl.html, served under the same proxy):
-  GET  recording.json         whether the session writes run files, and the newest runNNNNNN.dat it wrote (name, size)
+  GET  recording.json         whether the session writes run files, and the newest runNNNNNN.dat it wrote (name, size).
+                              The files are looked at by a worker thread: when the data directory is slow to answer
+                              (a network file system busy with a large run), the reply comes after at most 0.5 s with the
+                              last result and stale: true instead of waiting
   GET  run-settings.json      settings of the side-output filter for the next RUN, and the latest settings set from the
                               page in any session ("latest", from run-settings.jsonl of the session directories)
   POST run-settings           kind (sc, sc-mrpc, sc-mrpc-pairs, trigger, prescale, off) and prescale (N) for the next RUN
@@ -50,6 +53,7 @@ import run_settings  # noqa: E402
 COMMENT_KEY = 'run_info:run_comment'
 COMMENT_HISTORY_LIMIT = 500
 COMMENT_BYTES = 255  # the FileSink keeps 255 bytes (header and trailer field of 256 bytes)
+RECORDING_WAIT = 0.5  # seconds a recording.json request waits for the look at the run files
 
 
 def comment_history(base, limit=COMMENT_HISTORY_LIMIT):
@@ -162,6 +166,9 @@ class Sessions:
         self.proc = None
         self.current = self.base / 'current.json'
         self.prepare_file = self.base / 'prepare.json'
+        self.recording_lock = threading.Lock()
+        self.recording_scan = None    # the worker thread looking at the run files
+        self.recording_seen = None    # its last result: {key, newest: (name, bytes, mtime) or None, checked}
 
     def state(self):
         info = json.loads(self.current.read_text()) if self.current.exists() else {}
@@ -314,28 +321,57 @@ class Sessions:
                 f.write(json.dumps({k: info[k] for k in ('run_number', 'out', 'started', 'command', 'no_file')}) + '\n')
 
     def recording(self):
-        """Whether the running session writes run files, and the newest runNNNNNN.dat written since it started."""
+        """Whether the running session writes run files, and the newest runNNNNNN.dat written since it started.
+
+        Looking at a file that is being written can block for a long time on a network file system (the client
+        first writes out what it holds of the file), so the look runs in a worker thread and this waits for it at most
+        RECORDING_WAIT seconds. Without a fresh result it returns the last one with stale: true (and checking: true
+        when this session has none yet)."""
         s = self.state()
         info = {'session_running': bool(s.get('running')), 'no_file': bool(s.get('no_file'))}
         if not info['session_running'] or info['no_file']:
             return info
+        key = (s.get('started', 0), s.get('run_number') or 0)
+        with self.recording_lock:
+            scan = self.recording_scan
+            if scan is None or not scan.is_alive():
+                scan = self.recording_scan = threading.Thread(target=self._scan_run_files, args=(key,), daemon=True)
+                scan.start()
+        scan.join(RECORDING_WAIT)
+        with self.recording_lock:
+            seen = self.recording_seen
+        if seen is None or seen['key'] != key:
+            info.update(exists=False, checking=True, stale=True)
+            return info
+        info['stale'] = scan.is_alive()
+        info['checked_seconds_ago'] = max(0.0, time.time() - seen['checked'])
+        info['exists'] = seen['newest'] is not None
+        if seen['newest']:
+            name, size, mtime = seen['newest']
+            info.update(file=name, run_number=int(name[3:9]), bytes=size, seconds_since_write=max(0.0, time.time() - mtime))
+        return info
+
+    def _scan_run_files(self, key):
+        """Worker of recording(): the newest runNNNNNN.dat of the session (run number at least its first, written since
+        it started)."""
+        started, first = key
         newest = None
-        for path in self.data.glob('run*.dat'):
-            if not re.fullmatch(r'run\d{6}\.dat', path.name):
-                continue  # not the side-output files (run<NNNNNN>_sc.dat, ...)
+        try:
+            names = os.listdir(self.data)
+        except OSError:
+            names = []
+        for name in names:
+            if not re.fullmatch(r'run\d{6}\.dat', name) or int(name[3:9]) < first:
+                continue  # not the side-output files (run<NNNNNN>_sc.dat, ...), nor the runs before this session
             try:
-                st = path.stat()
+                st = (self.data / name).stat()
             except OSError:
                 continue
             # File times come from the kernel's coarse clock and can be a little behind time.time(): allow 2 s.
-            if st.st_mtime >= s.get('started', 0) - 2 and (newest is None or st.st_mtime > newest[1].st_mtime):
-                newest = (path, st)
-        info['exists'] = newest is not None
-        if newest:
-            path, st = newest
-            info.update(file=path.name, run_number=int(path.name[3:9]), bytes=st.st_size,
-                        seconds_since_write=max(0.0, time.time() - st.st_mtime))
-        return info
+            if st.st_mtime >= started - 2 and (newest is None or st.st_mtime > newest[2]):
+                newest = (name, st.st_size, st.st_mtime)
+        with self.recording_lock:
+            self.recording_seen = {'key': key, 'newest': newest, 'checked': time.time()}
 
     def settings_path(self):
         s = self.state()
