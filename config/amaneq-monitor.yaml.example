@@ -29,3 +29,12 @@ listen: 127.0.0.1:PORT             # Prometheus metrics at /metrics
 # Optional atomic snapshot from heartbeat_monitor.py, observing a separate unfiltered FileSink file.
 # Never derive missing/duplicate HBF counts from periodic UDP scaler snapshots.
 # heartbeat_diagnostics: /path/to/heartbeat-diagnostics.json
+
+# Optional slow board health. The Board dashboard is separate from scaler displays.
+# FPGA voltage rails are exposed for base only; mezzanine voltage support is unverified.
+# This enables new hardware DRP selector/execute operations; coordinate before deployment.
+# board_health:
+#   reader: /path/to/amq-board-health
+#   boards: [board-a, board-b]  # explicit manifest names; root denotes timing_root
+#   period_seconds: 60
+#   reader_timeout_seconds: 2

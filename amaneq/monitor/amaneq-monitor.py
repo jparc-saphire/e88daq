@@ -28,7 +28,6 @@ the mezzanines. Board access is serialized with other tools through an exclusive
 import argparse
 import concurrent.futures
 import datetime
-import fcntl
 import hashlib
 import http.server
 import json
@@ -45,6 +44,8 @@ import yaml
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from parameter_map import ParameterMap
 from heartbeat_metrics import render_heartbeat
+from board_health import BoardHealth
+from board_lock import board_access_lock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import mznctl  # noqa: E402  (amaneq/mznctl.py: mezzanine configuration and manifest readers)
@@ -83,6 +84,8 @@ def load_config(path):
             raise ValueError('param_index requires param_run and explicit slot_channel_offsets')
     if cfg.get('heartbeat_diagnostics'):
         cfg['heartbeat_diagnostics'] = str(base / cfg['heartbeat_diagnostics'])
+    if cfg.get('board_health'):
+        cfg['board_health']['reader'] = str(base / cfg['board_health']['reader'])
     cfg.setdefault('listen', '127.0.0.1:0')
     if cfg['listen'].rsplit(':', 1)[0] != '127.0.0.1':
         raise ValueError(f'{path}: listen must use 127.0.0.1')
@@ -250,6 +253,7 @@ class Monitor:
         self.channel_labels = self.parameter_map.bind(boards, cfg['slot_channel_offsets']) if self.parameter_map else None
         self.reader_sha256 = sha256_of(cfg['reader'])
         self.config_sha256 = sha256_of(cfg['_path']) if cfg.get('_path') else None
+        self.board_health = BoardHealth(cfg, boards) if cfg.get('board_health') else None
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(boards)))
 
     def _count(self, result):
@@ -257,27 +261,20 @@ class Monitor:
 
     def cycle(self, index):
         """One reading of all boards. Returns the archive record (None when skipped)."""
-        lock_file = open(self.cfg['lock'], 'a+')
         try:
-            try:
-                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                # Linux NFS clients translate flock to POSIX locks. Hold both
-                # families so local tools and remote NFS clients exclude us.
-                fcntl.lockf(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                with self.lock:
-                    self._count('lock_busy')
-                    for m in self.state.values():
-                        m.update({'ok': False, 'error': 'lock_busy'}, self.cfg['heartbeat_seconds'])
-                return {'unix': time.time(), 'cycle': index, 'skipped': 'lock_busy'}
-            t0 = self.clock()
-            futures = {b: self.pool.submit(read_board, self.cfg['reader'], ip, slots, self.cfg['reader_timeout_seconds'],
-                                           self.cfg.get('rbcp_port'))
-                       for b, (ip, slots) in self.boards.items()}
-            readings = {b: f.result() for b, f in futures.items()}
-            elapsed = self.clock() - t0
-        finally:
-            lock_file.close()
+            with board_access_lock(self.cfg['lock']):
+                t0 = self.clock()
+                futures = {b: self.pool.submit(read_board, self.cfg['reader'], ip, slots, self.cfg['reader_timeout_seconds'],
+                                               self.cfg.get('rbcp_port'))
+                           for b, (ip, slots) in self.boards.items()}
+                readings = {b: f.result() for b, f in futures.items()}
+                elapsed = self.clock() - t0
+        except BlockingIOError:
+            with self.lock:
+                self._count('lock_busy')
+                for m in self.state.values():
+                    m.update({'ok': False, 'error': 'lock_busy'}, self.cfg['heartbeat_seconds'])
+            return {'unix': time.time(), 'cycle': index, 'skipped': 'lock_busy'}
         results = {}
         with self.lock:
             for b, slots in readings.items():
@@ -294,7 +291,9 @@ class Monitor:
 
     def metrics(self):
         with self.lock:
-            return render(self.state, self.cfg, self.info, self.channel_labels) + render_heartbeat(self.cfg.get('heartbeat_diagnostics'), self.boards, _metric)
+            return (render(self.state, self.cfg, self.info, self.channel_labels)
+                    + render_heartbeat(self.cfg.get('heartbeat_diagnostics'), self.boards, _metric)
+                    + (self.board_health.metrics(_metric) if self.board_health else 'e88_amaneq_board_enabled 0\n'))
 
     def archive(self, record):
         day = datetime.datetime.fromtimestamp(record['unix']).strftime('%Y%m%d')
@@ -371,10 +370,15 @@ def main(argv=None):
     print(f'#D: {len(monitor.state)} mezzanines on {len(boards)} boards, period {cfg["period_seconds"]} s, '
           f'metrics on {server.server_address[0]}:{server.server_address[1]}', file=sys.stderr, flush=True)
     stop = threading.Event()
+    if monitor.board_health:
+        threading.Thread(target=monitor.board_health.run, args=(stop,), daemon=True).start()
     try:
         monitor.run(stop)
     except KeyboardInterrupt:
         pass
+    finally:
+        stop.set()
+        server.shutdown()
     return 0
 
 

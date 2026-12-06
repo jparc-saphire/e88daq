@@ -63,6 +63,9 @@ mkdir -p "${mon_bin}"
 ${CXX:-g++} -std=c++17 -O2 -Wall -Wextra -I"${hul_install}/include" -I"${amq_install}/StrHRTDC/include" \
   "${mon_src}/amq_mzn_scaler.cc" -L"${hul_install}/lib64" -lHulCore -Wl,-rpath,"${hul_install}/lib64" -o "${mon_bin}/amq-mzn-scaler"
 
+${CXX:-g++} -std=c++17 -O2 -Wall -Wextra -I"${hul_install}/include" -I"${amq_install}/StrHRTDC/include" \
+  "${mon_src}/amq_board_health.cc" -L"${hul_install}/lib64" -lHulCore -Wl,-rpath,"${hul_install}/lib64" -o "${mon_bin}/amq-board-health"
+
 echo "#D: hul-common-lib $(git -C "${hul_src}" rev-parse HEAD) -> ${hul_install}"
 echo "#D: amaneq-soft    $(git -C "${amq_src}" rev-parse HEAD) -> ${amq_install}"
 echo "#D: amq-mzn-scaler from ${mon_src} -> ${mon_bin}"

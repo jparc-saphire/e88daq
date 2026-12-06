@@ -68,7 +68,16 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
 - Failed or skipped reads remove instantaneous rates and report `read_ok=0`. Counters keep their accumulated values;
   check `time() - e88_amaneq_monitor_last_reading_unixtime` as well to detect a stopped collector.
   JSONL records include the reader, collector configuration, setup manifest and mezzanine configuration hashes.
-- This monitor covers mezzanine scalers. XADC temperature/voltage collection is not yet implemented.
+- The optional `board_health` configuration adds slow XADC polling with `amq-board-health`, built by
+  `build-control-tools.sh`. Explicit manifest board names select base FPGAs and their configured mezzanines.
+  The collector shares its board lock across both polling threads and cooperating local/NFS processes.
+  Base temperature, VCCINT and VCCAUX and mezzanine temperature are exported as `e88_amaneq_board_*`.
+  The reader selects DRP read mode/address and executes reads, but never writes DRP data or changes alarm thresholds.
+  Coordinate this separate hardware operation before enabling it. Mezzanine voltage rails are unverified and
+  omitted; `voltage_supported=0` identifies them. Failed/blocked reads remove values, while `sample_age_seconds`
+  tracks the last successful sample. Raw readings use separate daily `amaneq-board-*.jsonl` files.
+  Board health appears on its own Grafana dashboard. UI labels Mezzanine up/down correspond to the stable
+  internal slot identifiers `up`/`low`, respectively.
 
 ## Board settings
 
