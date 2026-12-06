@@ -158,3 +158,10 @@ not known is the string `UNBOUND`, never empty and never a guess; what the shift
 - A failure to record never stops a run: it is listed in `record.problems`, and in the hook record of `hooks.jsonl`.
 - Not recorded yet: the mezzanine settings of the HR-TDC boards (bypass, ToT filter), the E16 run number, slow control, the scan of the
   run file (`file_scan`), and the shift's selections before a run (the run cannot be refused for missing ones yet).
+
+### Sharing board access with the scaler monitor
+
+Pass `--board-lock <file>` to daqctl when the mezzanine scaler collector is enabled, using its configured lock path.
+The lock covers board inspection, mezzanine surveys and preparation; a busy lock fails before board access.
+It is released before the DAQ session starts. Pass the same option to mznctl and use `flock -n <file>` around vendor
+utilities. Existing session launchers must be configured to pass the option before enabling concurrent monitoring.

@@ -1,0 +1,19 @@
+# Settings of amaneq/monitor/amaneq-monitor.py (mezzanine scaler monitor).
+# Copy to config/local/amaneq-monitor.yaml (not tracked by Git). Relative paths are relative to this file.
+
+manifest: setup.yaml               # boards and their addresses (same file as daqctl and mznctl)
+mezzanines: mezzanines.yaml        # which mezzanine slots each HR-TDC board has (same file as mznctl)
+reader: /path/to/amq-mzn-scaler    # built by amaneq/build-control-tools.sh
+
+# Reading period. Use (a multiple of) the accelerator cycle, so that every interval holds the same amount of beam.
+period_seconds: 4.2401
+# Time scalers count heartbeats: 2^16 periods of the system clock (125 MHz assumed).
+heartbeat_seconds: 0.000524288
+# A reader that has not finished in this time is stopped and its slots count as not read (default: 0.8 x period).
+reader_timeout_seconds: 3.4
+# Intervals longer than this are not added to the totals (a fast channel may have wrapped more than once).
+max_interval_seconds: 100
+
+archive_dir: /path/to/archive      # amaneq-scaler-YYYYMMDD.jsonl, one line per reading; never deleted by the monitor
+lock: /path/to/board-access.lock   # exclusive lock shared with other tools that access the boards; held while reading
+listen: 127.0.0.1:PORT             # Prometheus metrics at /metrics

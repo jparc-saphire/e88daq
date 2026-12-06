@@ -8,6 +8,7 @@ copy it: firmware identity and links of every board, and with --hul-trgctl the f
 (trgctl.py version, a read only access).
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import pathlib
@@ -130,6 +131,7 @@ def main(argv=None):
     ap.add_argument('action', choices=['status', 'prepare', 'run'])
     ap.add_argument('--manifest', default=str(ROOT / 'config/local/setup.yaml'))
     ap.add_argument('--reader', required=True)
+    ap.add_argument('--board-lock', help='shared board-access lock during preflight and preparation')
     ap.add_argument('--initialize')
     ap.add_argument('--writer', help='pinned hul-common-lib write_register; required for run')
     ap.add_argument('--set-hbfstate')
@@ -158,6 +160,7 @@ def main(argv=None):
     out = pathlib.Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=False)
     events, result = [], {'action': args.action, 'boards': {}, 'result': 'FAIL_STOP'}
+    access = contextlib.ExitStack()
     try:
         manifest = yaml.safe_load(pathlib.Path(args.manifest).read_text())
         config = manifest['operational_control']
@@ -220,6 +223,7 @@ def main(argv=None):
             warning = 'no side-output filter: only the full run file is written (add --prescale-filter N, or --sc-filter-prescale N)'
             result.setdefault('warnings', []).append(warning)
             print('#W: ' + warning, file=sys.stderr)
+        access.enter_context(mznctl.board_access_lock(args.board_lock))
         for name, board in boards.items():
             result['boards'][name] = inspect(board, args.reader, events)
         root = next(b for b in boards.values() if b['role'] == 'root')
@@ -251,6 +255,7 @@ def main(argv=None):
                 result['boards'][name] = inspect(board, args.reader, events)
         if not all(row['ready'] for row in result['boards'].values()):
             raise RuntimeError('not all boards READY; prepare required')
+        access.close()  # The monitor can read scalers during the ensuing DAQ session.
         if args.action == 'run':
             preflight = {'time': time.time(), 'manifest_sha256': result['manifest_sha256'], 'boards': result['boards'], 'release': result['release'],
                          'roles': {name: board['role'] for name, board in boards.items()}}
@@ -319,6 +324,7 @@ def main(argv=None):
     except Exception as exc:
         result['error'] = str(exc)
     finally:
+        access.close()
         result['events'] = events
         (out/'report.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({k:v for k,v in result.items() if k != 'events'}, indent=2))

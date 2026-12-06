@@ -16,6 +16,8 @@ Only bit 2 is changed (read-modify-write); bit 0 (LUT bypass) and bit 1 (automat
 The tools are amaneq-soft's read_mzn_register / write_mzn_register (see build-control-tools.sh).
 """
 import argparse
+import contextlib
+import fcntl
 import json
 import pathlib
 import re
@@ -34,6 +36,24 @@ FIRMWARE = {0x804c0209: 'ToT', 0x804d0209: 'wotot'}
 
 class MznError(RuntimeError):
     pass
+
+
+@contextlib.contextmanager
+def board_access_lock(path):
+    """Fail before board access if another cooperating tool owns this lock.
+
+    All tools must use the same path. Direct vendor tools need an external
+    flock wrapper; advisory locks cannot protect against uncooperative callers.
+    """
+    if not path:
+        yield
+        return
+    with open(path, 'a+') as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise MznError('board access lock is busy: ' + str(path))
+        yield
 
 
 def default_run(command, timeout=20):
@@ -169,6 +189,7 @@ def endpoints_of(manifest_path):
 def main(argv=None, run=default_run):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('action', choices=['survey', 'check', 'set'])
+    ap.add_argument('--board-lock', help='shared board-access lock; refuse access when busy')
     ap.add_argument('--manifest', required=True)
     ap.add_argument('--config', required=True)
     ap.add_argument('--reader', required=True, help='amaneq-soft read_mzn_register')
@@ -188,9 +209,10 @@ def main(argv=None, run=default_run):
         report['incomplete'] = completeness(config, hrtdc_boards_of(args.manifest))
         if report['incomplete'] and args.action != 'survey':
             raise MznError('the mezzanine configuration is incomplete; nothing written: ' + '; '.join(report['incomplete']))
-        if args.action == 'set':
-            report['written'] = apply(run, args.reader, args.writer, endpoints, config)
-        found = survey(run, args.reader, endpoints, config)
+        with board_access_lock(args.board_lock):
+            if args.action == 'set':
+                report['written'] = apply(run, args.reader, args.writer, endpoints, config)
+            found = survey(run, args.reader, endpoints, config)
         report['mezzanines'] = record(found)
         problems, warnings = evaluate(found, config)
         report.update(problems=problems, warnings=warnings)

@@ -23,7 +23,7 @@ e88daq/
 │   ├── lib/           Python helpers shared by the scripts (TF/STF format, run file names)
 │   └── topology/      device chains for other board setups
 ├── run-control/       board checks, HR-TDC preparation, runs (daqctl.py), and the disk guard
-├── amaneq/            AMANEQ control tools (pinned build) and board settings
+├── amaneq/            AMANEQ control tools (pinned build), board settings, and the mezzanine scaler monitor
 ├── hul/
 │   ├── trigger/       HUL trigger parameters and register tools
 │   └── mtx/           matrix trigger parameters and the control programs (hul-mtx3d submodule)
@@ -63,5 +63,7 @@ Under construction. The TimeFrameBuilder chain takes any number of data sources 
 The online analyzer runs with a session (on the run file, or on the data stream when no file is written) and the online filters
 run on the TimeFrameBuilder side output; both have been tested by replaying saved data. The HUL trigger tools write and read back the registers; they have been tested against a loopback responder and on the board, where every read-back value matched.
 The 2D matrix tools and run lists are being added.
+The mezzanine scaler monitor (amaneq/monitor) passed loopback tests and a bounded two-snapshot test of fourteen mezzanines.
+Collection took about 0.103 seconds per cycle. Continuous operation and its effect on an active DAQ have not been verified.
 
 Board preparation checks the route/source and firmware registers directly. It does not require a cached ARP entry or a matching configured MAC address, so a replacement board can use the same endpoint.
