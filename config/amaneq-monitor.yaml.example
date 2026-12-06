@@ -17,3 +17,11 @@ max_interval_seconds: 100
 archive_dir: /path/to/archive      # amaneq-scaler-YYYYMMDD.jsonl, one line per reading; never deleted by the monitor
 lock: /path/to/board-access.lock   # exclusive lock shared with other tools that access the boards; held while reading
 listen: 127.0.0.1:PORT             # Prometheus metrics at /metrics
+
+# Optional detector view. Parameter files remain private/runtime inputs, never copied into this repository.
+# Choose the map by an explicit reference run; changing maps requires restarting the collector.
+# param_index: /path/to/e88param/SERIES/index.txt
+# param_run: 21
+# Explicit cabling convention: board channel = local scaler channel + slot offset. Check this before deployment.
+# slot_channel_offsets: {up: 0, low: 32}
+# allow_unassigned: false

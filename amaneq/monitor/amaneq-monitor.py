@@ -42,6 +42,9 @@ import time
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from parameter_map import ParameterMap
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import mznctl  # noqa: E402  (amaneq/mznctl.py: mezzanine configuration and manifest readers)
 
@@ -71,6 +74,12 @@ def load_config(path):
     for key in ('period_seconds', 'heartbeat_seconds', 'reader_timeout_seconds', 'max_interval_seconds'):
         if not math.isfinite(cfg[key]) or cfg[key] <= 0:
             raise ValueError(f'{path}: {key} must be finite and positive')
+    if cfg.get('param_index'):
+        cfg['param_index'] = str(base / cfg['param_index'])
+        if type(cfg.get('allow_unassigned', False)) is not bool:
+            raise ValueError('allow_unassigned must be boolean')
+        if 'param_run' not in cfg or 'slot_channel_offsets' not in cfg:
+            raise ValueError('param_index requires param_run and explicit slot_channel_offsets')
     cfg.setdefault('listen', '127.0.0.1:0')
     if cfg['listen'].rsplit(':', 1)[0] != '127.0.0.1':
         raise ValueError(f'{path}: listen must use 127.0.0.1')
@@ -150,14 +159,14 @@ class Mezzanine:
         return 'ok'
 
 
-def _metric(name, value, **labels):
+def _metric(metric_name, value, **labels):
     def escape(v):
         return str(v).replace('\\', '\\\\').replace('\n', '\\n').replace('"', '\\"')
     text = ','.join(f'{k}="{escape(v)}"' for k, v in labels.items())
-    return f'{name}{{{text}}} {value}' if text else f'{name} {value}'
+    return f'{metric_name}{{{text}}} {value}' if text else f'{metric_name} {value}'
 
 
-def render(state, cfg, monitor):
+def render(state, cfg, monitor, channel_labels=None):
     hb = cfg['heartbeat_seconds']
     out = []
 
@@ -194,6 +203,13 @@ def render(state, cfg, monitor):
            [_metric('e88_amaneq_monitor_last_reading_unixtime', monitor['last_reading'])] if monitor.get('last_reading') else [])
     family('e88_amaneq_monitor_last_cycle_seconds', 'gauge',
            [_metric('e88_amaneq_monitor_last_cycle_seconds', '%.4f' % monitor['last_cycle_seconds'])] if monitor.get('last_cycle_seconds') is not None else [])
+    family('e88_amaneq_channel_map_enabled', 'gauge',
+           [_metric('e88_amaneq_channel_map_enabled', int(channel_labels is not None))])
+    if channel_labels is not None:
+        family('e88_amaneq_channel_info', 'gauge',
+               [_metric('e88_amaneq_channel_info', 1, board=b, slot=s, ch=ch,
+                        mapped='1' if labels else '0', **(labels or dict(detector='UNMAPPED', module='', layer='', segment='', side='', name='UNMAPPED', plane='UNMAPPED')))
+                for (b, s, ch), labels in sorted(channel_labels.items())])
     return '\n'.join(out) + '\n'
 
 
@@ -227,6 +243,8 @@ class Monitor:
         self.lock = threading.Lock()
         self.manifest_sha256 = sha256_of(cfg['manifest'])
         self.mezzanines_sha256 = sha256_of(cfg['mezzanines'])
+        self.parameter_map = ParameterMap(cfg['param_index'], cfg['param_run'], cfg.get('allow_unassigned', False)) if cfg.get('param_index') else None
+        self.channel_labels = self.parameter_map.bind(boards, cfg['slot_channel_offsets']) if self.parameter_map else None
         self.reader_sha256 = sha256_of(cfg['reader'])
         self.config_sha256 = sha256_of(cfg['_path']) if cfg.get('_path') else None
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(boards)))
@@ -265,11 +283,12 @@ class Monitor:
         return {'unix': time.time(), 'cycle': index, 'cycle_seconds': round(elapsed, 4), 'results': results,
                 'reader_sha256': self.reader_sha256, 'config_sha256': self.config_sha256,
                 'manifest_sha256': self.manifest_sha256,
-                'mezzanines_sha256': self.mezzanines_sha256, 'boards': readings}
+                'mezzanines_sha256': self.mezzanines_sha256,
+                'parameter_mapping': self.parameter_map.info if self.parameter_map else None, 'boards': readings}
 
     def metrics(self):
         with self.lock:
-            return render(self.state, self.cfg, self.info)
+            return render(self.state, self.cfg, self.info, self.channel_labels)
 
     def archive(self, record):
         day = datetime.datetime.fromtimestamp(record['unix']).strftime('%Y%m%d')
