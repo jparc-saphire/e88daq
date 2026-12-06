@@ -50,8 +50,12 @@ class FakeXadc:
                             self.rxd[module] = ((self.raw(module) >> (8*(reg-0xC040))) & 255) if reg in (0xC040,0xC041) else 2
                 elif addr == 0xC0200000: self.selector[0] = data[0]
             else:
+                if length != 1:
+                    data = bytes([0xee] * length)
+                    self.sock.sendto(struct.pack('>BBBBI', ver, cmd|8, seq, length, addr)+data,peer)
+                    continue
                 if module in (3,4): data = bytes([self.rxd[module]])
-                elif addr == 0xC0400000: data = self.raw(0).to_bytes(2, 'little')
+                elif addr in (0xC0400000,0xC0410000): data = bytes([(self.raw(0) >> (8 * ((addr >> 16) & 1))) & 255])
                 else: data = bytes([2])
             self.sock.sendto(struct.pack('>BBBBI', ver, cmd|8, seq, length, addr)+data,peer)
 

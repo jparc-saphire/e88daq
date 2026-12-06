@@ -19,13 +19,19 @@ class Access {
     if (module_.WriteModule_nByte(address, &value, 1) < 0) throw std::runtime_error("rbcp_write_failed");
   }
   uint32_t Read(uint32_t address, int bytes) {
-    if (module_.ReadModule_nByte(address, bytes) < 0) throw std::runtime_error("rbcp_read_failed");
-    uint32_t value = 0; int i = 0;
-    for (auto it = module_.GetDataIteratorBegin(); it != module_.GetDataIteratorEnd(); ++it)
-      value |= static_cast<uint32_t>(*it & 0xff) << (8 * i++);
-    if (i != bytes) throw std::runtime_error("rbcp_read_length");
+    uint32_t value = 0;
+    // Register byte lanes are spaced by 1<<16, not adjacent RBCP addresses.
+    for (int i = 0; i < bytes; ++i) {
+      if (module_.ReadModule_nByte(address + (uint32_t(i) << 16), 1) < 0)
+        throw std::runtime_error("rbcp_read_failed");
+      auto it = module_.GetDataIteratorBegin();
+      if (it == module_.GetDataIteratorEnd()) throw std::runtime_error("rbcp_read_length");
+      value |= static_cast<uint32_t>(*it & 0xff) << (8 * i);
+      if (++it != module_.GetDataIteratorEnd()) throw std::runtime_error("rbcp_read_length");
+    }
     return value;
   }
+
   uint8_t Bridge(uint32_t base, uint8_t command, uint16_t address, uint8_t data = 0) {
     const uint32_t frame = (uint32_t(command) << 24) | (uint32_t(address) << 8) | data;
     for (int i = 0; i < 4; ++i) Write(base + LBUS::SHT_BASE::BBP::kAddrTxd + (uint32_t(i) << 16), frame >> (8 * i));
