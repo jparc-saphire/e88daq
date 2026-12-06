@@ -261,6 +261,9 @@ class Monitor:
         try:
             try:
                 fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # Linux NFS clients translate flock to POSIX locks. Hold both
+                # families so local tools and remote NFS clients exclude us.
+                fcntl.lockf(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 with self.lock:
                     self._count('lock_busy')

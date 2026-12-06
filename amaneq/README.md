@@ -61,7 +61,10 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   board access when the lock is busy. daqctl releases it after preflight/preparation so the monitor can read during
   the session. Session launchers must forward this option explicitly. Wrap direct vendor tools with
   `flock -n <same-file> <command> ...`; advisory locking cannot protect against unwrapped tools.
-  Use a persistent lock outside temporary directories shared by every operator and service. Do not unlink an active lock.
+  The collector holds both BSD flock and POSIX record locks: Linux NFS clients translate flock to record locks,
+  whereas local filesystem flock uses a separate lock family. Verify exclusion in both directions on the actual mounts
+  before starting collection. Use a persistent lock outside temporary directories shared by every operator and service.
+  Do not unlink an active lock.
 - Failed or skipped reads remove instantaneous rates and report `read_ok=0`. Counters keep their accumulated values;
   check `time() - e88_amaneq_monitor_last_reading_unixtime` as well to detect a stopped collector.
   JSONL records include the reader, collector configuration, setup manifest and mezzanine configuration hashes.

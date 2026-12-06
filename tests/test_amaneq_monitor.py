@@ -185,6 +185,22 @@ class CollectorTest(unittest.TestCase):
         self.assertIn('e88_amaneq_monitor_cycles_total{result="lock_busy"} 1', m.metrics())
 
 
+    def test_posix_lock_held_skips_and_releases_partial_flock(self):
+        m = mon.Monitor(self.cfg, self.boards)
+        code = ('import fcntl,sys; f=open(sys.argv[1], "a+"); '
+                'fcntl.lockf(f,fcntl.LOCK_EX); print("HELD",flush=True); input()')
+        proc = subprocess.Popen([sys.executable, '-c', code, self.cfg['lock']],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(proc.stdout.readline().strip(), 'HELD')
+            self.assertEqual(m.cycle(0)['skipped'], 'lock_busy')
+            self.assertFalse(list(self.d.glob('state.*')))
+            with open(self.cfg['lock'], 'a+') as probe:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            proc.communicate('\n', timeout=5)
+        self.assertNotIn('skipped', m.cycle(1))
+
     def test_config_rejects_unsafe_numbers_and_nonlocal_listener(self):
         for key, value in [('heartbeat_seconds', 0), ('period_seconds', '.nan'),
                            ('reader_timeout_seconds', '.inf'), ('max_interval_seconds', -1),
