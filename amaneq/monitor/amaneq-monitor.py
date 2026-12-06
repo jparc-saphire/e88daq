@@ -44,6 +44,7 @@ import yaml
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from parameter_map import ParameterMap
+from heartbeat_metrics import render_heartbeat
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import mznctl  # noqa: E402  (amaneq/mznctl.py: mezzanine configuration and manifest readers)
@@ -80,6 +81,8 @@ def load_config(path):
             raise ValueError('allow_unassigned must be boolean')
         if 'param_run' not in cfg or 'slot_channel_offsets' not in cfg:
             raise ValueError('param_index requires param_run and explicit slot_channel_offsets')
+    if cfg.get('heartbeat_diagnostics'):
+        cfg['heartbeat_diagnostics'] = str(base / cfg['heartbeat_diagnostics'])
     cfg.setdefault('listen', '127.0.0.1:0')
     if cfg['listen'].rsplit(':', 1)[0] != '127.0.0.1':
         raise ValueError(f'{path}: listen must use 127.0.0.1')
@@ -288,7 +291,7 @@ class Monitor:
 
     def metrics(self):
         with self.lock:
-            return render(self.state, self.cfg, self.info, self.channel_labels)
+            return render(self.state, self.cfg, self.info, self.channel_labels) + render_heartbeat(self.cfg.get('heartbeat_diagnostics'), self.boards, _metric)
 
     def archive(self, record):
         day = datetime.datetime.fromtimestamp(record['unix']).strftime('%Y%m%d')

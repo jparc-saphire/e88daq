@@ -14,6 +14,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'amaneq/monitor'))
 from parameter_map import ParameterMap
+from heartbeat_monitor import Tracker
+from heartbeat_metrics import render_heartbeat
 spec = importlib.util.spec_from_file_location('diagnostic_monitor', ROOT / 'amaneq/monitor/amaneq-monitor.py')
 mon = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mon)
@@ -81,5 +83,89 @@ class ParameterMapTest(unittest.TestCase):
         self.assertEqual(sum('mapped="0"' in line for line in rendered.splitlines()), 62)
         self.assertIn('e88_amaneq_scaler_hits_total{board="a",slot="up",ch="0"} 0', rendered)
 
-if __name__ == "__main__":
+
+class HeartbeatTrackerTest(unittest.TestCase):
+    def test_late_recovery_and_duplicate(self):
+        t = Tracker(2, 100)
+        for n in [0, 2, 1, 1, 3]:
+            t.observe(n)
+        self.assertEqual(t.counts['missing'], 0)
+        self.assertEqual(t.counts['recovered'], 1)
+        self.assertEqual(t.counts['duplicates'], 1)
+        self.assertEqual(len(t.pending), 0)
+
+    def test_missing_is_only_finalized_after_window(self):
+        t = Tracker(2, 100)
+        t.observe(10)
+        t.observe(12)
+        self.assertEqual((t.counts['missing'], len(t.pending)), (0, 1))
+        t.observe(14)
+        self.assertEqual((t.counts['missing'], len(t.pending)), (1, 1))
+
+    def test_counter_wrap_is_consecutive(self):
+        t = Tracker(2, 100)
+        for n in [(1 << 24) - 2, (1 << 24) - 1, 0, 1]:
+            t.observe(n)
+        self.assertEqual(t.counts['missing'] + t.counts['discontinuities'], 0)
+
+    def test_large_jump_or_restart_is_not_millions_of_missing_frames(self):
+        for sequence in [[1000, 0], [0, 1000]]:
+            t = Tracker(2, 100)
+            for n in sequence:
+                t.observe(n)
+            self.assertEqual(t.counts['discontinuities'], 1)
+            self.assertEqual(t.counts['missing'], 0)
+
+    def test_memory_stays_bounded_across_large_gap(self):
+        t = Tracker(4, 100)
+        t.observe(0)
+        t.observe(90)
+        self.assertEqual(t.counts['missing'], 85)
+        self.assertEqual(len(t.pending), 4)
+        for n in range(91, 200):
+            t.observe(n)
+        self.assertLessEqual(len(t.seen), 5)
+        self.assertEqual(t.counts['missing'], 89)
+
+    def test_missing_or_invalid_diagnostics_is_not_zero_loss(self):
+        metric = lambda name, value, **labels: name + ' ' + str(value)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'state.json'
+            text = render_heartbeat(path, {}, metric)
+            self.assertIn('e88_amaneq_heartbeat_source_ok 0', text)
+            self.assertNotIn('e88_amaneq_heartbeat_missing_total', text)
+            path.write_text('{"schema":1,"status":"running","updated_unix":0,"streams":{}}')
+            self.assertIn('e88_amaneq_heartbeat_source_ok 1', render_heartbeat(path, {}, metric))
+
+
+READER = os.environ.get('AMQ_HEARTBEAT_IDS')
+
+
+@unittest.skipUnless(READER, 'set AMQ_HEARTBEAT_IDS to the built format-library reader')
+class FormatReaderTest(unittest.TestCase):
+    def test_unfiltered_synthetic_file_to_atomic_snapshot(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, output = Path(d) / 'input.dat', Path(d) / 'diagnostics.json'
+            hbf = lambda ids: struct.pack('<QIHH', 0x0054414542545248, 16 + len(ids) * 8, 16, 0) + b''.join(struct.pack('<Q', (0x1C << 58) | n) for n in ids)
+            parts = [hbf([10]), hbf([12, 12]), hbf([12]), hbf([13])]
+            body = b''.join(parts)
+            fem = int(IPv4Address('192.0.2.1'))
+            stf = struct.pack('<QIHHIIIIQQ', 0x00454D4954425553, 48 + len(body), 48, 0, 7, 2, fem, 4, 0, 0) + body
+            path.write_bytes(struct.pack('<QIHHII', 0x004D5246454D4954, 24 + len(stf), 24, 0, 7, 1) + stf)
+            command = [sys.executable, str(ROOT / 'amaneq/monitor/heartbeat_monitor.py'), '--reader', READER,
+                       '--input', str(path), '--output', str(output), '--reorder-window', '1', '--unfiltered-input']
+            subprocess.run(command, check=True, capture_output=True, text=True, timeout=10)
+            result = json.loads(output.read_text())
+            counts = result['streams'][str(fem)]
+            self.assertEqual(result['status'], 'done')
+            self.assertEqual(counts['observed'], 4)  # repeated delimiters inside one HBF are one record
+            self.assertEqual(counts['duplicates'], 1)
+            self.assertEqual(counts['missing'], 1)
+            self.assertEqual(counts['invalid_frames'], 0)
+            text = render_heartbeat(output, {'a': ('192.0.2.1', ['up'])}, mon._metric)
+            self.assertIn('e88_amaneq_heartbeat_missing_total{board="a"} 1', text)
+            self.assertIn('e88_amaneq_heartbeat_source_running 0', text)
+
+
+if __name__ == '__main__':
     unittest.main()

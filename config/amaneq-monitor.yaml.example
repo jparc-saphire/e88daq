@@ -25,3 +25,7 @@ listen: 127.0.0.1:PORT             # Prometheus metrics at /metrics
 # Explicit cabling convention: board channel = local scaler channel + slot offset. Check this before deployment.
 # slot_channel_offsets: {up: 0, low: 32}
 # allow_unassigned: false
+
+# Optional atomic snapshot from heartbeat_monitor.py, observing a separate unfiltered FileSink file.
+# Never derive missing/duplicate HBF counts from periodic UDP scaler snapshots.
+# heartbeat_diagnostics: /path/to/heartbeat-diagnostics.json

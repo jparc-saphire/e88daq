@@ -64,6 +64,7 @@ The online analyzer runs with a session (on the run file, or on the data stream 
 run on the TimeFrameBuilder side output; both have been tested by replaying saved data. The HUL trigger tools write and read back the registers; they have been tested against a loopback responder and on the board, where every read-back value matched.
 The 2D matrix tools and run lists are being added.
 The mezzanine scaler monitor (amaneq/monitor) passed loopback tests and a bounded two-snapshot test of fourteen mezzanines.
-Collection took about 0.103 seconds per cycle. Optional runtime parameter mapping is available. Continuous operation and its effect on an active DAQ have not been verified.
+Collection took about 0.103 seconds per cycle. Optional runtime parameter mapping and a separate file-based heartbeat
+observer are available; the latter reuses the online analyzer format library. Continuous operation and its effect on an active DAQ have not been verified.
 
 Board preparation checks the route/source and firmware registers directly. It does not require a cached ARP entry or a matching configured MAC address, so a replacement board can use the same endpoint.
