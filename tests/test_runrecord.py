@@ -178,6 +178,49 @@ class RunRecordTests(unittest.TestCase):
         with open(data / 'run000124.dat', 'wb'):
             self.assertTrue(runrecord.other_run_open(mine))
         self.assertFalse(runrecord.other_run_open(mine))
+        with open(data / 'run000124.dat', 'rb'):             # read (by the hasher of that run): no run in progress
+            self.assertFalse(runrecord.other_run_open(mine))
+        with open(data / 'run000124.dat', 'r+b'):
+            self.assertTrue(runrecord.other_run_open(mine))
+
+    def test_is_open_for_writing(self):
+        p = self.d / 'x.bin'; p.write_bytes(b'1')
+        with open(p, 'rb'):
+            self.assertFalse(runrecord.is_open(p, writing=True))
+        with open(p, 'ab'):
+            self.assertTrue(runrecord.is_open(p, writing=True))
+
+    def pending(self, n, run_file):
+        """The entry as finish() leaves it for the hasher (without starting the detached one)."""
+        path = runrecord.entry_path(self.d / 'data', n)
+        rec = yaml.safe_load(path.read_text())
+        rec['file'] = {'locator': f'host:{run_file}', 'sha256': runrecord.UNBOUND, 'size_bytes': runrecord.UNBOUND,
+                       'sha256_state': 'pending'}
+        runrecord.write_yaml_atomic(path, rec)
+        return path
+
+    def test_hashers_of_two_runs_do_not_wait_for_each_other(self):
+        """Each hasher keeps its run file open for reading; that is not a run in progress for the other one."""
+        import threading
+        files, paths = {}, {}
+        for n, body in ((123, b'a' * (3 << 20)), (124, b'b' * (3 << 20))):
+            runrecord.start(self.ctx, n)
+            files[n] = self.d / f'data/run{n:06d}.dat'; files[n].write_bytes(body)
+            paths[n] = self.pending(n, files[n])
+        hold = open(files[124], 'rb')  # the other hasher, reading
+        t = threading.Thread(target=runrecord.hash_run_file, args=(paths[123],),
+                             kwargs={'poll': 0.05, 'run_poll': 0.05, 'chunk': 1 << 16})
+        t.start(); t.join(10); hold.close()
+        self.assertFalse(t.is_alive())
+        f = yaml.safe_load(paths[123].read_text())['file']
+        self.assertEqual((f['sha256'], f['sha256_state']), (sha(b'a' * (3 << 20)), 'done'))
+
+    def test_hash_does_not_wait_for_a_reader(self):
+        runrecord.start(self.ctx, 123); run_file = self.d / 'data/run000123.dat'; run_file.write_bytes(b'abc')
+        path = self.pending(123, run_file)
+        with open(run_file, 'rb'):                                   # an online analyzer following the file
+            runrecord.hash_run_file(path, poll=0.05, timeout=2)
+        self.assertEqual(yaml.safe_load(path.read_text())['file']['sha256_state'], 'done')
 
     def test_hash_pauses_while_another_run_is_written(self):
         import threading, time

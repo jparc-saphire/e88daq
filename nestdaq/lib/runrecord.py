@@ -456,40 +456,54 @@ def finish(context, run_number, reason='normal', hash_inline=False):
     return path, problems + [f'missing: {x}' for x in missing]
 
 
-def open_files(match):
-    """Paths that a process of this user has open and for which match(path) is true (a process of another user
-    cannot be looked at)."""
+def fd_writes(fd):
+    """Whether the open file /proc/PID/fd/N was opened for writing (O_WRONLY or O_RDWR in /proc/PID/fdinfo/N)."""
+    fd = Path(fd)
+    for line in (fd.parent.parent / 'fdinfo' / fd.name).read_text().splitlines():
+        if line.startswith('flags:'):
+            return int(line.split()[1], 8) & (os.O_WRONLY | os.O_RDWR) != 0
+    return False
+
+
+def open_files(match, writing=False):
+    """Paths that a process of this user has open (with writing, open for writing) and for which match(path) is true
+    (a process of another user cannot be looked at)."""
     found = set()
     for fd_dir in Path('/proc').glob('[0-9]*/fd'):
         try:
             for fd in fd_dir.iterdir():
-                target = os.readlink(fd)
-                if match(target):
-                    found.add(target)
+                try:
+                    target = os.readlink(fd)
+                    if match(target) and (not writing or fd_writes(fd)):
+                        found.add(target)
+                except OSError:
+                    continue  # the file was closed meanwhile
         except OSError:
             continue
     return found
 
 
-def is_open(path):
-    """Whether any process of this user has the file open."""
+def is_open(path, writing=False):
+    """Whether any process of this user has the file open (with writing, open for writing)."""
     path = str(path)
-    return bool(open_files(lambda target: target == path))
+    return bool(open_files(lambda target: target == path, writing=writing))
 
 
 def other_run_open(run_file):
     """Whether a process of this user writes a run file (runNNNNNN*.dat) of another run in the same directory:
-    a run is in progress."""
+    a run is in progress. Only files open for writing count: the hashers of other runs read their run files, and
+    counting those made the hashers of two runs wait for each other for ever."""
     run_file = Path(run_file)
     prefix, own = str(run_file.parent) + os.sep, run_file.name[:9]
     def match(target):
         name = target[len(prefix):]
         return target.startswith(prefix) and re.fullmatch(r'run\d{6}.*\.dat', name) is not None and name[:9] != own
-    return bool(open_files(match))
+    return bool(open_files(match, writing=True))
 
 
 def hash_run_file(entry, poll=1.0, timeout=1800, run_poll=2.0, active_token=None, chunk=1 << 20):
-    """Fill file.size_bytes and file.sha256 of an entry once no process has the run file open (the FileSink has closed it).
+    """Fill file.size_bytes and file.sha256 of an entry once no process has the run file open for writing (the FileSink
+    has closed it).
 
     With active_token, the run mark of that run (mark_active) is removed once the file is closed. The file is read again
     in full, through the same disk (and network file system) that the next run writes to, so the reading gives way to
@@ -500,9 +514,10 @@ def hash_run_file(entry, poll=1.0, timeout=1800, run_poll=2.0, active_token=None
     run_file = Path(rec['file']['locator'].split(':', 1)[-1])
     data_dir = run_file.parent
     end = time.time() + timeout
-    while is_open(run_file) and time.time() < end:
+    # Only a writer counts: a reader of the run file (an online analyzer following it) must not hold the hash back.
+    while is_open(run_file, writing=True) and time.time() < end:
         time.sleep(poll)
-    still_open = is_open(run_file)
+    still_open = is_open(run_file, writing=True)
     if active_token:
         clear_active(data_dir, token=active_token)
     if still_open:

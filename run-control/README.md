@@ -147,13 +147,14 @@ not known is the string `UNBOUND`, never empty and never a guess; what the shift
   whether its links were ready. `trigger.hul_trigger.firmware` is the HUL firmware version (`--hul-trgctl`, a read only access), and its
   parameter files are named from the last `trgctl.py write` (`--hul-state`; writes made by hand with the upstream programs are not seen).
 - `file` names the run file. The FileSink writes the trailer and closes the file a moment after STOP, so the size and the SHA-256 are
-  filled in later by a detached process that waits until no process has the file open (the entry shows
+  filled in later by a detached process that waits until no process has the file open for writing (the entry shows
   `sha256_state: pending` until then). It reads the whole file again at the lowest CPU and disk priority and gives way to the DAQ:
   it pauses while a run is being taken and resumes after, so with runs back to back the hash advances between runs.
 - A run is marked in the data directory by `.daq-active` (JSON: token, session, host, time). The RUN hook writes it before the data
   flow starts (sessions that write run files only); it is removed when the FileSink has closed the run file (by the hasher of that
   run), when a run ends without a run file, and when the session ends. A mark older than 24 hours is ignored as left over by a
-  crash. The hasher checks it every 32 MiB, and also pauses while a run file of another run is open. Other programs that read the
+  crash. The hasher checks it every 32 MiB, and also pauses while a run file of another run is open for writing (the hashers of
+  other runs, which only read their files, do not count). Other programs that read the
   data disk can look at the same mark to stay off the disk during a run. If that process is lost, `python3 nestdaq/lib/runrecord.py hash <entry>` does it by hand.
 - A failure to record never stops a run: it is listed in `record.problems`, and in the hook record of `hooks.jsonl`.
 - Not recorded yet: the mezzanine settings of the HR-TDC boards (bypass, ToT filter), the E16 run number, slow control, the scan of the
