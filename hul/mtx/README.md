@@ -10,6 +10,7 @@ at a pinned commit. It is built against hul-common-lib. The FPGA firmware is not
 | `software/` | the programs built by `build-tools.sh` and `build-info.json`; ignored by Git |
 | `build-tools.sh` | builds the programs from the submodule against an installed hul-common-lib |
 | `param/` | parameter files for E88 |
+| `tools/` | programs that make the parameter files from the SC x MRPC acceptance (no board access) |
 
 ## Build
 
@@ -23,6 +24,23 @@ The script copies `software/` of the submodule to `hul/mtx/software/` and builds
 It records the commit, the hul-common-lib commit and library SHA-256, and the SHA-256 of every program in
 `hul/mtx/software/build-info.json`. It refuses a submodule with local changes or at another commit than the pinned one.
 Nothing here talks to the board.
+
+## Making the matrix tables
+
+The 2D tables come from the SC x MRPC acceptance: occupied bins of a reference histogram become the narrow mask, and the mask
+grown by one bin becomes the 1-bin mask. Nothing in `tools/` talks to the board.
+
+```bash
+root -l -b -q 'hul/mtx/tools/export_matrix_histograms.C("<histograms.root>", "<dir>")'           # bins and summary as CSV
+ROOT_INCLUDE_PATH=<custom-plot>/root \
+  root -l -b -q 'hul/mtx/tools/matrix_acceptance_overlay.C("<histograms.root>", "<key>", "<dir>")' # masks and a figure
+hul/mtx/tools/prepare_reverse_matrix.py --histograms <dir> --routing <pairs.csv> --output <new dir>
+```
+
+`prepare_reverse_matrix.py` writes the pairs and runs `make_mtx_tables.py` into `<new dir>/param`, decodes the two 2D tables
+again, and records the generator's git blob in `validation-summary.json`. `make_mtx_tables.py` can also be run on a pairs CSV
+directly (see its header). `matrix_field_overlay.C` compares the masks of two field settings. The two ROOT macros that draw
+figures use `PlotStyle.h` from the custom-plot library (its `root/` directory).
 
 ## Use
 
