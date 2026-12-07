@@ -13,3 +13,11 @@ checkout itself is not modified.
     sub time frame. When the sources fell out of step by more than the buffer timeout (after a stop downstream), the
     buffer filled with incomplete time frames, the scan made the building slower than the incoming data, and it never
     caught up.
+- `0002-filesink-stop-drain.patch` (FileSink):
+  - With `--multipart true` a FileSink without a DQM channel no longer throws on the first message: the number of DQM
+    sub-channels is taken only when the channel exists.
+  - At STOP, `PostRun` receives everything still queued on the input, until a receive times out (`--mq-timeout`, at most
+    60 s), and with `--discard false` writes it to the run's file before the trailer. Before, it received at most ten
+    messages, with a 200 ms pause before each, and dropped them whatever `--discard` said; the rest stayed in the queue,
+    and since the devices stay up between the runs of a session, the next RUN wrote it at the start of the next run's
+    file. The number of messages and bytes drained and written is logged.

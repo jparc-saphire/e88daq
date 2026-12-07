@@ -25,8 +25,8 @@ nestdaq/scripts/build-devices.sh                        # devices in nestdaq/dev
 ```
 
 The build copy of nestdaq-user-impl gets the source patches of `patches/nestdaq-user-impl/` (see the README there); a patch that does not
-apply exactly to the pinned commit stops the script. Currently one patch makes the TimeFrameBuilder survive a rejected metric write and
-recover after its sources fell out of step.
+apply exactly to the pinned commit stops the script. One patch makes the TimeFrameBuilder survive a rejected metric write and
+recover after its sources fell out of step; another makes the FileSink accept multipart input without a DQM channel and write what is still queued at STOP to the run's file.
 
 ## Copy a built prefix to another host
 

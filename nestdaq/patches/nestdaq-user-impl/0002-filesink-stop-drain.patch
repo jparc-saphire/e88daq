@@ -1,0 +1,84 @@
+--- a/FileSink.cxx
++++ b/FileSink.cxx
+@@ -201,7 +201,9 @@
+     // LOG(info) << __LINE__ << ":" << __func__ << " index = " << index << " n-received = " << fNReceived << ", n-write =
+     // " << fNWrite;
+     ++fNReceived;
+-    auto nSubChan = GetNumSubChannels(fDQMChannelName);    
++    // A FileSink without a DQM channel (the usual case) has no sub-channels to copy to;
++    // GetNumSubChannels() throws for a channel that does not exist.
++    auto nSubChan = fChannels.count(fDQMChannelName) ? GetNumSubChannels(fDQMChannelName) : 0;
+ 
+ 	for (auto iSubChan = 0; iSubChan < nSubChan; ++iSubChan) {
+         fair::mq::Parts partsCopy = MessageUtil::Copy(*this, msgParts);
+@@ -331,32 +333,57 @@
+     if (fWorker) {
+         fWorker->Join();
+     }
++    // Drain what is still queued on the input for this run. Whatever is left in the queue would otherwise be
++    // received at the next RUN and written at the start of the next run's file. With --discard false the drained
++    // data is written to this run's file (before the trailer); otherwise it is dropped. Draining ends at the first
++    // receive that times out (--mq-timeout), or after kDrainLimit.
+     if (fChannels.count(fInputDataChannelName) > 0) {
+-        auto n = fChannels.count(fInputDataChannelName);
++        constexpr auto kDrainLimit = std::chrono::seconds(60);
++        const auto deadline = std::chrono::steady_clock::now() + kDrainLimit;
++        // Data compressed by the worker threads cannot be written here: the workers have stopped.
++        bool write = !fDiscard && !fWorker;
++        uint64_t nDrained = 0;
++        uint64_t nBytes = 0;
++        uint64_t nWritten = 0;
++        bool limitReached = false;
++        const auto n = GetNumSubChannels(fInputDataChannelName);
+         for (auto i = 0u; i < n; ++i) {
+-            for (auto itry = 0; itry < 10; ++itry) {
+-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
++            while (true) {
++                if (std::chrono::steady_clock::now() >= deadline) {
++                    limitReached = true;
++                    break;
++                }
+                 if (fMultipart) {
+                     FairMQParts part;
+-                    if (Receive(part, fInputDataChannelName, i, fMQTimeoutMS) > 0) {
+-                        // if (!fDiscard) {
+-                        //   HandleMultipartData(part, i);
+-                        //}
+-                    } else {
++                    if (Receive(part, fInputDataChannelName, i, fMQTimeoutMS) <= 0) {
+                         break;
+                     }
++                    ++nDrained;
++                    nBytes += MessageUtil::TotalLength(part);
++                    if (write) {
++                        ++nWritten;
++                        write = WriteMultipartData(part, i);
++                    }
+                 } else {
+                     FairMQMessagePtr msg(NewMessage());
+-                    if (Receive(msg, fInputDataChannelName, i, fMQTimeoutMS) > 0) {
+-                        // if (!fDiscard) {
+-                        //   HandleData(msg, i);
+-                        //}
+-                    } else {
++                    if (Receive(msg, fInputDataChannelName, i, fMQTimeoutMS) <= 0) {
+                         break;
+                     }
++                    ++nDrained;
++                    nBytes += msg->GetSize();
++                    if (write) {
++                        ++nWritten;
++                        write = WriteData(msg, i);
++                    }
+                 }
+             }
+         }
++        LOG(info) << __func__ << ": drained " << nDrained << " messages (" << nBytes << " bytes) queued at stop, "
++                  << nWritten << " written to this run's file, " << (nDrained - nWritten) << " discarded";
++        if (limitReached) {
++            LOG(warn) << __func__ << ": draining stopped after " << kDrainLimit.count()
++                      << " s; data still queued is received in the next run";
++        }
+     }
+ 
+     fFileSinkTrailer.magic            = FileSinkTrailer::MAGIC;
