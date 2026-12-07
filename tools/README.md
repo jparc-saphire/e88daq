@@ -1,7 +1,7 @@
 # tools
 
-Offline checks of captured data, read-only diagnostics of the network and the write path, and release and
-data-copy tools. None of them writes to a board.
+Offline checks of captured data, read-only diagnostics of the network and the write path, localhost tests of the
+time-frame chain, and release and data-copy tools. None of them writes to a board.
 
 - `decode_amq_strtdc.py` — counts AMANEQ StrTdc words (data, heartbeat delimiters, trailers, throttling) per channel
   in a raw SiTCP capture or a FileSink file.
@@ -31,6 +31,23 @@ Run them on the DAQ hosts during or around a run. They read counters and logs an
   transaction groups on the server side instead.
 - `run_guarded.sh DATA_DIR LOG -- command ...` — runs a command (for example an offline analysis on a DAQ host) only while no run is
   being taken, and kills it if the run mark `DATA_DIR/.daq-active` appears (exit status 99).
+
+## Localhost tests of the time-frame chain
+
+They run `nestdaq/scripts/run-timeframe-chain.py --replay` on 127.0.0.1 only (their own Redis, no board, no DAQ port), with a throw-away
+prefix that links to an installed NestDAQ prefix (`--real-prefix`, default `$NESTDDAQ_PREFIX`) and replaces one device binary. `--inputs`
+is a replay input directory (`receiver.txt`, `hrtdc.txt`, from `replay_timeframe_inputs.py`), and `--sources` the data source names of the
+setup file. The streaming and gated senders that some tests need (`--sender`) are test devices built separately; they are not in this
+repository.
+
+- `tfb_metric_dup_test.py` — does a TimeFrameBuilder survive a rejected metric write? Writes future points into its Redis TimeSeries key so
+  that its next writes are refused (`--mode second|ms`).
+- `tfb_stream_test.py` — does a TimeFrameBuilder recover after a stall? Streams sub time frames from every source on a shared clock and can
+  stop the FileSink for a while (`--stall-at`, `--stall-for`) or start a source late (`--offset`). Prints the intake and the incomplete
+  time frames per second.
+- `run_boundary_test.py` — do time frames stay in the file of their own run across STOP and RUN? Plays the run-control sequence (pre-run,
+  RUN, post-run, pre-stop, STOP, post-stop) with the hooks of the checkout given by `--e88daq`, optionally with a stalled FileSink
+  (`--stall`), and checks every run file for whole time frames, fragments, the trailer, and time frame IDs from before the run.
 
 ## Releases
 

@@ -29,7 +29,7 @@ e88daq/
 │   └── mtx/           matrix trigger parameters and the control programs (hul-mtx3d submodule)
 ├── online-filter/     online filters: SC up/down coincidence with an unbiased prescale, plain prescale (file versions, FairMQ device)
 ├── online-analyzer/   online analyzer (submodule, pinned)
-├── tools/             offline checks of captured data, network and write-path diagnostics, releases
+├── tools/             offline checks of captured data, network and write-path diagnostics, localhost chain tests, releases
 ├── tests/             unit tests (no board needed)
 ├── docs/logbook/      dated summaries of data taking and DAQ checks
 ├── manifests/         pinned versions of upstream software
