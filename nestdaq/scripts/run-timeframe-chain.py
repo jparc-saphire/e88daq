@@ -62,6 +62,18 @@ DISCARD_LINE='Discarding data'  # TimeFrameBuilder --discard-output: one error l
 # reach millions of lines (5 GB in 8 hours), so they are counted and left out of TimeFrameBuilder.log like DISCARD_LINE.
 FLOOD_LINES=('#D Output incomplete TF','#D TFB Fail.')
 ANALYZER_MEMORY_GB=64  # address-space limit of the online analyzer; 0 = none
+TFB_OUT_BUFFER=10000  # messages queued between the TimeFrameBuilder and the FileSink, on each side (about 5 s of time frames)
+
+
+def endpoint_fields(svc,ch,typ,method,out_buffer=0):
+    """Fields of the topology endpoint daq_service:topology:endpoint:<svc>:<ch>. With out_buffer, the TimeFrameBuilder
+    output and the FileSink input queue that many messages each (sndBufSize, rcvBufSize; FairMQ's default is 1000,
+    about 1 s of time frames): a FileSink that waits for its disk for a few seconds then does not stop the
+    TimeFrameBuilder, and through it the sources, which cannot all fall behind by the same amount."""
+    fields=['type',typ,'method',method,'autoSubChannel','false','waitForPeerConnection','false']
+    if out_buffer and (svc,ch) in (('TimeFrameBuilder','out'),('FileSink','in')):
+        fields+=['sndBufSize',str(out_buffer),'rcvBufSize',str(out_buffer)]
+    return fields
 
 
 def analyzer_limits(gigabytes):
@@ -165,6 +177,7 @@ def main():
     p.add_argument('--analyzer-http',metavar='ADDR:PORT',help='run the online analyzer on the run file and serve its histograms here (for example 127.0.0.1:18090); uses --e88-param when given')
     p.add_argument('--analyzer-exe',type=Path,default=ROOT/'build/online-analyzer/bin/nda-replay',help='online analyzer executable (nda-replay)')
     p.add_argument('--monitor-exe',type=Path,default=ROOT/'build/online-analyzer/bin/nda-online-monitor',help='online analyzer device for --no-file (nda-online-monitor)')
+    p.add_argument('--tfb-out-buffer',type=int,default=TFB_OUT_BUFFER,metavar='N',help=f'messages queued between the TimeFrameBuilder and the FileSink on each side (default {TFB_OUT_BUFFER}, about 5 s of time frames; 0: the FairMQ default of 1000), so that a FileSink waiting for its disk for a few seconds does not stop the sources')
     p.add_argument('--analyzer-memory-gb',type=float,default=ANALYZER_MEMORY_GB,help='address-space limit of the online analyzer in GiB (0: none); when it is reached only the analyzer stops')
     p.add_argument('--dqm-bind',metavar='IPV4:PORT',help='with --no-file: the dqm side output is bound at tcp://IPV4:PORT for an online monitor on another host to connect to (no monitor is started here; not with --analyzer-http; ignored without --no-file, so the same command serves both kinds of run)')
     p.add_argument('--no-file',action='store_true',help='write no run file (no FileSink); with --analyzer-http the analyzer reads the dqm side output')
@@ -178,6 +191,7 @@ def main():
     try:release=release_info.check(ROOT,allow_untagged=a.allow_untagged or not a.live)
     except release_info.ReleaseError as exc:p.error(str(exc))
     if a.set_hbfstate and not a.live:p.error('HBF gate is allowed only in explicit live mode')
+    if not 0<=a.tfb_out_buffer<=1000000:p.error('--tfb-out-buffer: 0 (FairMQ default) to 1000000 messages')
     try:roles=select_sources(setup,a.sources)
     except ValueError as exc:p.error(str(exc))
     if a.replay and (len(a.replay)!=len(roles) or not a.sender or not a.sender.is_file() or any(not Path(f).is_file() for f in a.replay)):p.error('replay requires one input file per selected source and a sender executable')
@@ -245,7 +259,7 @@ def main():
              'software':{'nestdaq_prefix':str(a.prefix),'prefix_copy_manifest_sha256':manifest_sha,'binaries_sha256':binaries,'e88daq_commit':release.get('commit'),'e88daq_tag':release.get('tag')}}
     runrecord.write_context(a.output,context)
     env=dict(os.environ);env['LD_LIBRARY_PATH']=f'{a.prefix}/lib64:{a.prefix}/lib:'+env.get('LD_LIBRARY_PATH','')
-    procs={};logs={};hbf_attempted=False;hbf_off_attempted=False;report={'mode':('replay' if a.replay else 'live')+('+webctl' if a.webctl else ''),'hardware_control':'Root HBF gate' if a.set_hbfstate else 'none','setup_manifest':str(a.manifest),'hbf_events':[],'run_number':a.run_number,'data_file':None if a.no_file else str(data_file),'no_file':a.no_file,'sources':{},'states':{},'commands':{}}
+    procs={};logs={};hbf_attempted=False;hbf_off_attempted=False;report={'mode':('replay' if a.replay else 'live')+('+webctl' if a.webctl else ''),'hardware_control':'Root HBF gate' if a.set_hbfstate else 'none','setup_manifest':str(a.manifest),'hbf_events':[],'run_number':a.run_number,'data_file':None if a.no_file else str(data_file),'no_file':a.no_file,'tfb_out_buffer':None if a.no_file else (a.tfb_out_buffer or 1000),'sources':{},'states':{},'commands':{}}
     report['release']=release;report['run_list']=str(runrecord.runlist_dir(data_dir))
     if skipped_filter:report['side_filter_skipped']=f'{skipped_filter}: not run with --no-file'
     relays={}
@@ -347,7 +361,7 @@ def main():
                 source=service.replace('STF','Input')
                 endpoints.extend([(source,'out','push','bind'),(service,'in','pull','connect')]);links.append((source,'out',service,'in'))
         for svc,ch,typ,method in endpoints:
-            r('HSET',f'daq_service:topology:endpoint:{svc}:{ch}','type',typ,'method',method,'autoSubChannel','false','waitForPeerConnection','false')
+            r('HSET',f'daq_service:topology:endpoint:{svc}:{ch}',*endpoint_fields(svc,ch,typ,method,0 if a.no_file else a.tfb_out_buffer))
         for s,c,d,i in links:r('SET',f'daq_service:topology:link:{s}:{c},{d}:{i}','none')
         for svc in devices:r('SETEX',f'daq_service:{svc}:{svc}-{tag}:presence',120,'owned-launcher-placeholder')
         common=['-S',f'<{a.prefix}/lib64','-P','daq_service','-P','parameter_config','--registry-uri',f'tcp://127.0.0.1:{port}/0','--parameter-config-uri',f'tcp://127.0.0.1:{port}/2','--severity','debug','--color','0']

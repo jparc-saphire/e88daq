@@ -21,4 +21,20 @@ class SourceSelectionTests(unittest.TestCase):
     def test_service_names(self):
         self.assertEqual(m.service_base('hrtdc-30'), 'Hrtdc30')
 
+
+class EndpointFieldTests(unittest.TestCase):
+    def test_buffer_only_between_the_time_frame_builder_and_the_file_sink(self):
+        base = ['type', 'push', 'method', 'bind', 'autoSubChannel', 'false', 'waitForPeerConnection', 'false']
+        self.assertEqual(m.endpoint_fields('TimeFrameBuilder', 'out', 'push', 'bind', 10000),
+                         base + ['sndBufSize', '10000', 'rcvBufSize', '10000'])
+        self.assertEqual(m.endpoint_fields('FileSink', 'in', 'push', 'bind', 10000)[-4:],
+                         ['sndBufSize', '10000', 'rcvBufSize', '10000'])
+        for svc, ch in (('TimeFrameBuilder', 'dqm'), ('TimeFrameBuilder', 'in'), ('FilterSink1', 'in'), ('Hrtdc30STF', 'out')):
+            self.assertEqual(m.endpoint_fields(svc, ch, 'push', 'bind', 10000), base)
+        self.assertEqual(m.endpoint_fields('TimeFrameBuilder', 'out', 'push', 'bind', 0), base)   # FairMQ default
+
+    def test_default_is_about_five_seconds(self):
+        self.assertEqual(m.TFB_OUT_BUFFER, 10000)
+
+
 if __name__ == '__main__':unittest.main()

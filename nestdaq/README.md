@@ -53,6 +53,9 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
   in the setup file (for example the Receiver and several HR-TDC boards), all into one `TimeFrameBuilder` → `FileSink`. Each STF holds one heartbeat frame,
   so the TimeFrameBuilder joins the sources by heartbeat-frame number. Output: `runXXXXXX.dat` in the storage directory.
   - `--live` reads the boards in the setup file; `--set-hbfstate` switches the root HBF on for the capture and off afterwards.
+  - `--tfb-out-buffer N` (default 10000, about 5 s of time frames; 0 for the FairMQ default of 1000) is the number of messages queued
+    on each side between the TimeFrameBuilder and the FileSink, so that a FileSink waiting a few seconds for its disk does not stop the
+    TimeFrameBuilder and the sources. It costs memory only while the FileSink is behind (about 0.5 MB per time frame at 1 GB/s).
   - `--sources NAME ...` uses only the named `data_sources` entries, in that order (default: all, in setup order).
     Service names follow the entry names: `hrtdc2` becomes `Hrtdc2Input` → `Hrtdc2STF`.
   - `--replay FILE ... --sender build/devices/StfPartSender` feeds saved STFs instead of boards, one file per selected source
