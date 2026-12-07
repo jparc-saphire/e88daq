@@ -239,6 +239,12 @@ class WebctlTests(unittest.TestCase):
     def test_filter_options_passed_to_timeframe_chain(self):
         cmd=self.run_with(['--webctl','127.0.0.1:8080','--no-file','--filter-without-file','--sc-filter-prescale','3000','--e88-param','/p/index.txt','--filter-kind','sc-mrpc-pairs','--filter-workers','6'])
         self.assertEqual(cmd[cmd.index('--filter-kind')+1],'sc-mrpc-pairs');self.assertEqual(cmd[cmd.index('--filter-workers')+1],'6');self.assertIn('--filter-without-file',cmd)
+    def test_filter_windows_passed_to_timeframe_chain(self):
+        cmd=self.run_with(['--webctl','127.0.0.1:8080','--sc-filter-prescale','100','--e88-param','/p/index.txt','--filter-kind','sc-mrpc-pairs',
+                           '--filter-sc-pair-window','10','--filter-mrpc-pair-window','16','--filter-sc-mrpc-window=-5,20'])
+        self.assertIn('--filter-sc-pair-window=10.0',cmd);self.assertIn('--filter-mrpc-pair-window=16.0',cmd);self.assertIn('--filter-sc-mrpc-window=-5,20',cmd)
+        cmd=self.run_with(['--webctl','127.0.0.1:8080','--sc-filter-prescale','100','--e88-param','/p/index.txt'])
+        self.assertFalse([c for c in cmd if str(c).startswith('--filter-sc')])
     def test_initial_filter_settings_passed_to_timeframe_chain(self):
         cmd=self.run_with(['--webctl','127.0.0.1:8080','--sc-filter-prescale','100','--e88-param','/p/index.txt','--initial-filter-settings','sc-mrpc:50'])
         self.assertEqual(cmd[cmd.index('--initial-filter-settings')+1],'sc-mrpc:50')

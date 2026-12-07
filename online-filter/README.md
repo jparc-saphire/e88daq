@@ -151,6 +151,10 @@ One side-output filter per session. The TimeFrameBuilder sends to `dqm` only whe
 it otherwise, so the filter never holds up the run file; compare `received` in the summary with the time frames of the run file.
 
 - The run number is the NestDAQ run number (property `run_number`, as for the FileSink); the parameters are read for it at every RUN.
+- The launcher gives the windows to every filter device of the session with `--filter-sc-pair-window NS` (`--window`),
+  `--filter-mrpc-pair-window NS` (`--mrpc-window`) and `--filter-sc-mrpc-window=LO,HI` (`--sc-mrpc-window`; the equal sign keeps a
+  negative LO from being read as an option); without them the device takes `sc_pair_window`, `mrpc_pair_window` and `e88sw_mrpc` of the
+  settings. The windows used are in the summary of every run and in the session report (`side_filter.windows`).
 - Options: `--prescale N` (required), `--prescale-offset`, `--window`, `--tdc-lsb-ns`, `--sc-modules`, `--e88-param` (or
   `--e88-detector-def`, `--e88-channel-map`, `--e88-settings`), `--marks-dir` (required).
 - At every STOP it writes `<marks-dir>/runXXXXXX_sc.marks.tsv` (`_ps` for the plain prescale) and `runXXXXXX_sc.summary.json` (as the file version, plus `send_failed`).

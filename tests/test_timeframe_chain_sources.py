@@ -37,4 +37,19 @@ class EndpointFieldTests(unittest.TestCase):
         self.assertEqual(m.TFB_OUT_BUFFER, 10000)
 
 
+class FilterWindowArgs(unittest.TestCase):
+    def test_none_given_uses_the_settings(self):
+        self.assertEqual(m.filter_window_args(None, None, None), [])
+
+    def test_windows_become_device_options(self):
+        self.assertEqual(m.filter_window_args(10, 16, '-5,20'),
+                         ['--window=10.0', '--mrpc-window=16.0', '--sc-mrpc-window=-5.0,20.0'])
+        self.assertEqual(m.filter_window_args(None, None, '-5.5,20'), ['--sc-mrpc-window=-5.5,20.0'])
+
+    def test_bad_windows_rejected(self):
+        for args in ((0, None, None), (None, -1, None), (None, None, '20,-5'), (None, None, '5'), (None, None, 'a,b')):
+            with self.assertRaises(ValueError):
+                m.filter_window_args(*args)
+
+
 if __name__ == '__main__':unittest.main()
