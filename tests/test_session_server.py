@@ -120,69 +120,84 @@ class ControllerApiTests(unittest.TestCase):
             (out / 'timeframe' / 'run-settings.txt').write_text('kind sc\nprescale 100\n')
         return s, out
 
+    @staticmethod
+    def stamp(t):
+        return time.strftime('[%H:%M:%S]', time.localtime(t))
+
     def test_recording(self):
+        """Name, bytes and freshness come from the FileSink log; the run file itself is never looked at."""
         with tempfile.TemporaryDirectory() as d:
             s, out = self.session(d)
             try:
-                data = pathlib.Path(d) / 'data'
-                old = data / 'run000016.dat'
-                old.write_bytes(b'o')
-                os.utime(old, (1, 1))  # written before the session: never reported
-                r = s.recording()
+                log = out / 'timeframe' / 'FileSink.log'
+                r = s.recording()                                   # no FileSink log yet
                 self.assertTrue(r['session_running']); self.assertFalse(r['no_file']); self.assertFalse(r['exists'])
-                (data / 'run000018.dat').write_bytes(b'x' * 100)
-                (data / 'run000018_sc.dat').write_bytes(b'y' * 999)  # side output: not the run file
+                now = time.time()
+                with open(log, 'w') as f:
+                    f.write(f'{self.stamp(now - 5)}[INFO]  in[0]: in: 0 (0 MB) out: 0 (0 MB)\n'   # before RUN: not counted
+                            f' new file opened : {d}/data/run000018.dat\n')
                 r = s.recording()
-                self.assertEqual((r['file'], r['run_number'], r['bytes']), ('run000018.dat', 18, 100))
-                self.assertLess(r['seconds_since_write'], 10)
-                time.sleep(0.05)
-                (data / 'run000019.dat').write_bytes(b'z' * 7)  # the next run of the same session
-                self.assertEqual(s.recording()['file'], 'run000019.dat')
+                self.assertEqual((r['file'], r['run_number'], r['bytes']), ('run000018.dat', 18, 0))
+                self.assertIsNone(r['seconds_since_write']); self.assertFalse(r['closed'])
+                with open(log, 'a') as f:
+                    f.write(f'{self.stamp(now - 3)}[INFO]  in[0]: in: 43738 (1248.62 MB) out: 0 (0 MB)\n'
+                            f'{self.stamp(now - 2)}[INFO]  in[0]: in: 0 (0 MB) out: 0 (0 MB)\n'
+                            f'{self.stamp(now - 1)}[INFO]  in[0]: in: 100 (1.5 MB) out')   # line not finished yet
+                r = s.recording()
+                self.assertEqual(r['bytes'], 1248620000)
+                self.assertGreaterEqual(r['seconds_since_write'], 2); self.assertLess(r['seconds_since_write'], 5)
+                with open(log, 'a') as f:
+                    f.write(': 0 (0 MB)\n')
+                self.assertEqual(s.recording()['bytes'], 1250120000)
+                with open(log, 'a') as f:
+                    f.write(f'{self.stamp(now)}[INFO]  run : 18 stopped. nwrite = 9\n'
+                            f' file: {d}/data/run000018.dat, n = 11, compressed = 0, raw = 1250123456\n')
+                r = s.recording()
+                self.assertTrue(r['closed']); self.assertEqual(r['bytes'], 1250123456)       # the exact size at close
+                with open(log, 'a') as f:
+                    f.write(f' new file opened : {d}/data/run000019.dat\n'            # the next run of the session
+                            f'{self.stamp(now)}[INFO]  in[0]: in: 7 (0.25 MB) out: 0 (0 MB)\n')
+                r = s.recording()
+                self.assertEqual((r['file'], r['run_number'], r['bytes'], r['closed']), ('run000019.dat', 19, 250000, False))
             finally:
                 s.proc.kill(); s.proc.wait()
             time.sleep(0.2)
             self.assertFalse(s.recording()['session_running'])
 
-    def test_recording_does_not_wait_for_a_slow_data_directory(self):
-        """A stat on a network file system can block while a large run file is written: the reply must not wait."""
-        import threading
+    def test_recording_does_not_touch_the_run_files(self):
+        """A stat of a run file being written on a network file system makes the FileSink's writes wait."""
         with tempfile.TemporaryDirectory() as d:
             s, out = self.session(d)
             try:
-                data = pathlib.Path(d) / 'data'
-                (data / 'run000018.dat').write_bytes(b'x' * 100)
-                self.assertEqual(s.recording()['bytes'], 100)
-                self.assertFalse(s.recording()['stale'])
-                release = threading.Event()
-                real = m.Sessions._scan_run_files
-                def slow(self_, key):
-                    release.wait(10); real(self_, key)
-                with patch.object(m.Sessions, '_scan_run_files', slow), patch.object(m, 'RECORDING_WAIT', 0.1):
-                    (data / 'run000018.dat').write_bytes(b'x' * 200)
-                    t = time.monotonic(); r = s.recording()
-                    self.assertLess(time.monotonic() - t, 1)
-                    self.assertTrue(r['stale']); self.assertEqual(r['bytes'], 100)   # the last result
-                    r = s.recording()                                                 # no second worker meanwhile
-                    self.assertTrue(r['stale'])
-                    release.set()
-                    s.recording_scan.join(5)
-                r = s.recording()
-                self.assertFalse(r['stale']); self.assertEqual(r['bytes'], 200)
+                (out / 'timeframe' / 'FileSink.log').write_text(
+                    f' new file opened : {d}/data/run000018.dat\n{self.stamp(time.time())}[INFO]  in[0]: in: 1 (2 MB)\n')
+                (pathlib.Path(d) / 'data' / 'run000018.dat').write_bytes(b'x')
+                data = str(pathlib.Path(d) / 'data')
+                real_stat, real_listdir = os.stat, os.listdir
+                def stat(path, *a, **k):
+                    if str(path).startswith(data):
+                        raise AssertionError(f'run file looked at: {path}')
+                    return real_stat(path, *a, **k)
+                def listdir(path='.'):
+                    if str(path).startswith(data):
+                        raise AssertionError(f'data directory listed: {path}')
+                    return real_listdir(path)
+                real_path_stat = pathlib.Path.stat
+                def path_stat(self_, *a, **k):  # pathlib keeps its own reference to os.stat
+                    if str(self_).startswith(data):
+                        raise AssertionError(f'run file looked at: {self_}')
+                    return real_path_stat(self_, *a, **k)
+                with patch.object(os, 'stat', stat), patch.object(os, 'listdir', listdir), \
+                        patch.object(pathlib.Path, 'stat', path_stat):
+                    r = s.recording()
+                self.assertEqual((r['file'], r['bytes']), ('run000018.dat', 2000000))
             finally:
                 s.proc.kill(); s.proc.wait()
 
-    def test_recording_checking_before_the_first_result(self):
-        import threading
-        with tempfile.TemporaryDirectory() as d:
-            s, out = self.session(d)
-            release = threading.Event()
-            try:
-                with patch.object(m.Sessions, '_scan_run_files', lambda self_, key: release.wait(10)), \
-                        patch.object(m, 'RECORDING_WAIT', 0.1):
-                    r = s.recording()
-                    self.assertTrue(r['checking']); self.assertFalse(r['exists']); self.assertNotIn('file', r)
-            finally:
-                release.set(); s.proc.kill(); s.proc.wait()
+    def test_log_time_of_day_before_midnight(self):
+        now = time.mktime((2026, 12, 8, 0, 0, 30, 0, 0, -1))
+        self.assertEqual(m.FileSinkProgress._unix('23', '59', '50', now), now - 40)
+        self.assertEqual(m.FileSinkProgress._unix('00', '00', '20', now), now - 10)
 
     def test_recording_no_file(self):
         with tempfile.TemporaryDirectory() as d:

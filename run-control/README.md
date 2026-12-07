@@ -54,9 +54,9 @@ named in the configuration is not set, and warns when a firmware version is not 
 - `session-server.py` serves a small page (loopback only, behind the password-protected proxy of the experiment portal) that
   starts such a `--webctl` session with an explicit run number and shows the result of the last one. A checkbox starts the
   session with `--no-file`. For the controller page of the running session it also answers `recording.json` (whether the session
-  saves data, and the newest run file and its size; the files are looked at by a worker thread, so when the data directory is slow
-  to answer, as a network file system can be while a large run is written, the reply comes after at most 0.5 s with the last size
-  and `stale: true`), `run-settings.json` / `run-settings` (the side-output filter for the next RUN;
+  saves data, and the run file the FileSink writes now with the bytes it received and the seconds since data last arrived, read
+  from the session's `FileSink.log`; the run file itself is not looked at while it is written, because on a network file system a
+  stat of a file being written makes the client write it out and the FileSink's next write then waits for the server), `run-settings.json` / `run-settings` (the side-output filter for the next RUN;
   changes are logged in `run-settings.jsonl` of the session directory), and `run-comment.json` / `run-comment` (the run comment,
   one line of at most 255 bytes, used from the next RUN: the FileSink writes it into the header and trailer of the run file and
   the run hook records it in `hooks.jsonl`; changes are logged in `run-comments.jsonl`). `run-comments.json` lists every comment set from the page in all session directories (newest first, at most 500, with the session and its run number) for the **COMMENTS...** window of the controller page, where a comment can be edited and an earlier one picked with **USE**. Both JSON answers also give `latest`, the

@@ -16,10 +16,10 @@ Configuration (a bash file, see config/session.env.example):
                     Usually daqctl.py prepare, which initializes only the boards that are not READY
 
 For the controller page of the running session (nestdaq/webctl/daq-webctl.html, served under the same proxy):
-  GET  recording.json         whether the session writes run files, and the newest runNNNNNN.dat it wrote (name, size).
-                              The files are looked at by a worker thread: when the data directory is slow to answer
-                              (a network file system busy with a large run), the reply comes after at most 0.5 s with the
-                              last result and stale: true instead of waiting
+  GET  recording.json         whether the session writes run files, and the run file the FileSink writes now (name, bytes,
+                              seconds since data last arrived), read from the FileSink log of the session. The run file
+                              itself is not looked at: on a network file system a stat of a file being written makes the
+                              client write it out, and the FileSink's next write then waits for the server
   GET  run-settings.json      settings of the side-output filter for the next RUN, and the latest settings set from the
                               page in any session ("latest", from run-settings.jsonl of the session directories)
   POST run-settings           kind (sc, sc-mrpc, sc-mrpc-pairs, trigger, prescale, off) and prescale (N) for the next RUN
@@ -53,7 +53,52 @@ import run_settings  # noqa: E402
 COMMENT_KEY = 'run_info:run_comment'
 COMMENT_HISTORY_LIMIT = 500
 COMMENT_BYTES = 255  # the FileSink keeps 255 bytes (header and trailer field of 256 bytes)
-RECORDING_WAIT = 0.5  # seconds a recording.json request waits for the look at the run files
+FILESINK_OPENED = re.compile(r'new file opened : (\S+)')
+FILESINK_RATE = re.compile(r'^\[(\d\d):(\d\d):(\d\d)\]\[[A-Z]+\]\s+in\[0\]: in: \d+ \(([0-9.eE+-]+) MB\)')
+FILESINK_CLOSED = re.compile(r'file: (\S+), n = \d+, compressed = \d+, raw = (\d+)')
+
+
+class FileSinkProgress:
+    """Follows a FileSink log: the file it opened last, the bytes it received since (the sum of its once-a-second
+    'in[0]: in: N (X MB)' lines, MB = 1e6 bytes, or the exact size it reports when it closes the file), and when data
+    last arrived. Reads only what was appended since the last call."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.offset = 0
+        self.file = None          # path of the file opened last
+        self.mb = 0.0             # MB received since it was opened
+        self.closed_bytes = None  # exact size when the FileSink closed it
+        self.last_data = None     # unix time of the last second with data
+
+    @staticmethod
+    def _unix(hh, mm, ss, now):
+        """The log has the time of day only: the latest such time not after now (plus a minute of clock slack)."""
+        t = time.localtime(now)
+        day = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, int(hh), int(mm), int(ss), 0, 0, -1))
+        return day - 86400 if day > now + 60 else day
+
+    def update(self, now=None):
+        now = time.time() if now is None else now
+        try:
+            with open(self.path, 'rb') as f:
+                f.seek(self.offset)
+                chunk = f.read()
+        except OSError:
+            return self
+        end = chunk.rfind(b'\n') + 1  # a line still being written is read next time
+        self.offset += end
+        for line in chunk[:end].decode(errors='replace').splitlines():
+            if m := FILESINK_RATE.match(line):
+                mb = float(m.group(4))
+                if self.file and self.closed_bytes is None and mb > 0:
+                    self.mb += mb
+                    self.last_data = self._unix(*m.group(1, 2, 3), now)
+            elif m := FILESINK_OPENED.search(line):
+                self.file, self.mb, self.closed_bytes, self.last_data = m.group(1), 0.0, None, None
+            elif (m := FILESINK_CLOSED.search(line)) and m.group(1) == self.file:
+                self.closed_bytes = int(m.group(2))
+        return self
 
 
 def comment_history(base, limit=COMMENT_HISTORY_LIMIT):
@@ -167,8 +212,7 @@ class Sessions:
         self.current = self.base / 'current.json'
         self.prepare_file = self.base / 'prepare.json'
         self.recording_lock = threading.Lock()
-        self.recording_scan = None    # the worker thread looking at the run files
-        self.recording_seen = None    # its last result: {key, newest: (name, bytes, mtime) or None, checked}
+        self.recording_log = None     # FileSinkProgress of the running session's FileSink log
 
     def state(self):
         info = json.loads(self.current.read_text()) if self.current.exists() else {}
@@ -321,57 +365,28 @@ class Sessions:
                 f.write(json.dumps({k: info[k] for k in ('run_number', 'out', 'started', 'command', 'no_file')}) + '\n')
 
     def recording(self):
-        """Whether the running session writes run files, and the newest runNNNNNN.dat written since it started.
+        """Whether the running session writes run files, and the run file its FileSink writes now.
 
-        Looking at a file that is being written can block for a long time on a network file system (the client
-        first writes out what it holds of the file), so the look runs in a worker thread and this waits for it at most
-        RECORDING_WAIT seconds. Without a fresh result it returns the last one with stale: true (and checking: true
-        when this session has none yet)."""
+        Taken from the FileSink log of the session (<out>/timeframe/FileSink.log, on the local disk), never from the
+        run file: a stat of the file being written on a network file system makes the client write it out, and the
+        FileSink's next write then waits for the server (seconds when the server is busy), which stops the data flow."""
         s = self.state()
         info = {'session_running': bool(s.get('running')), 'no_file': bool(s.get('no_file'))}
         if not info['session_running'] or info['no_file']:
             return info
-        key = (s.get('started', 0), s.get('run_number') or 0)
+        path = Path(s.get('out') or '.') / 'timeframe' / 'FileSink.log'
         with self.recording_lock:
-            scan = self.recording_scan
-            if scan is None or not scan.is_alive():
-                scan = self.recording_scan = threading.Thread(target=self._scan_run_files, args=(key,), daemon=True)
-                scan.start()
-        scan.join(RECORDING_WAIT)
-        with self.recording_lock:
-            seen = self.recording_seen
-        if seen is None or seen['key'] != key:
-            info.update(exists=False, checking=True, stale=True)
-            return info
-        info['stale'] = scan.is_alive()
-        info['checked_seconds_ago'] = max(0.0, time.time() - seen['checked'])
-        info['exists'] = seen['newest'] is not None
-        if seen['newest']:
-            name, size, mtime = seen['newest']
-            info.update(file=name, run_number=int(name[3:9]), bytes=size, seconds_since_write=max(0.0, time.time() - mtime))
+            if self.recording_log is None or self.recording_log.path != path:
+                self.recording_log = FileSinkProgress(path)
+            p = self.recording_log.update()
+            info['exists'] = p.file is not None
+            if p.file is not None:
+                name = Path(p.file).name
+                m = re.fullmatch(r'run(\d{6})\.dat', name)
+                info.update(file=name, run_number=int(m.group(1)) if m else None, closed=p.closed_bytes is not None,
+                            bytes=p.closed_bytes if p.closed_bytes is not None else int(round(p.mb * 1e6)),
+                            seconds_since_write=None if p.last_data is None else max(0.0, time.time() - p.last_data))
         return info
-
-    def _scan_run_files(self, key):
-        """Worker of recording(): the newest runNNNNNN.dat of the session (run number at least its first, written since
-        it started)."""
-        started, first = key
-        newest = None
-        try:
-            names = os.listdir(self.data)
-        except OSError:
-            names = []
-        for name in names:
-            if not re.fullmatch(r'run\d{6}\.dat', name) or int(name[3:9]) < first:
-                continue  # not the side-output files (run<NNNNNN>_sc.dat, ...), nor the runs before this session
-            try:
-                st = (self.data / name).stat()
-            except OSError:
-                continue
-            # File times come from the kernel's coarse clock and can be a little behind time.time(): allow 2 s.
-            if st.st_mtime >= started - 2 and (newest is None or st.st_mtime > newest[2]):
-                newest = (name, st.st_size, st.st_mtime)
-        with self.recording_lock:
-            self.recording_seen = {'key': key, 'newest': newest, 'checked': time.time()}
 
     def settings_path(self):
         s = self.state()
