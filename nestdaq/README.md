@@ -17,12 +17,16 @@ nestdaq/scripts/prepare-nestdaq-source-overlay.sh       # build copy with the Re
 cmake -DCMAKE_PREFIX_PATH="$NESTDDAQ_PREFIX" -DCMAKE_INSTALL_PREFIX="$NESTDDAQ_PREFIX" \
   -B "$NESTDDAQ_BUILD" -S "$NESTDDAQ_SOURCE_OVERLAY"
 cmake --build "$NESTDDAQ_BUILD" --parallel && cmake --install "$NESTDDAQ_BUILD"
-nestdaq/scripts/prepare-user-impl-build-copy.sh         # build copy without RHTTP, linked through FairMQ::FairMQ
+nestdaq/scripts/prepare-user-impl-build-copy.sh         # build copy without RHTTP, linked through FairMQ::FairMQ, with patches/nestdaq-user-impl applied
 cmake -DCMAKE_PREFIX_PATH="$NESTDDAQ_PREFIX;$NESTDDAQ_FETCH_DIR/uhbook" -DCMAKE_INSTALL_PREFIX="$NESTDDAQ_PREFIX" \
   -B "$NESTDDAQ_USER_IMPL_BUILD" -S "$NESTDDAQ_USER_IMPL_BUILD_COPY"
 cmake --build "$NESTDDAQ_USER_IMPL_BUILD" --parallel && cmake --install "$NESTDDAQ_USER_IMPL_BUILD"
 nestdaq/scripts/build-devices.sh                        # devices in nestdaq/devices (build/devices)
 ```
+
+The build copy of nestdaq-user-impl gets the source patches of `patches/nestdaq-user-impl/` (see the README there); a patch that does not
+apply exactly to the pinned commit stops the script. Currently one patch makes the TimeFrameBuilder survive a rejected metric write and
+recover after its sources fell out of step.
 
 ## Copy a built prefix to another host
 

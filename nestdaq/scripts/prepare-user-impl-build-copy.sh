@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Prepare a disposable nestdaq-user-impl source copy for this host's ROOT and
-# FairMQ ABI. The upstream checkout is never modified.
+# FairMQ ABI, with the reviewed source patches of nestdaq/patches/nestdaq-user-impl
+# applied in name order. The upstream checkout is never modified.
 set -euo pipefail
+
+patch_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../patches/nestdaq-user-impl" && pwd)"
 
 if [[ -z "${NESTDDAQ_USER_IMPL:-}" || ! -d "${NESTDDAQ_USER_IMPL}" ]]; then
   echo "#E: set NESTDDAQ_USER_IMPL to the pinned upstream checkout" >&2
@@ -63,6 +66,18 @@ if ! grep -Fqx "${replacement}" "${destination}/CMakeLists.txt" \
   echo "#E: failed to apply the reviewed ROOT and FairMQ adjustments" >&2
   exit 5
 fi
+
+# Source patches (made against the pinned commit). A patch that does not apply exactly stops the build copy.
+shopt -s nullglob
+for p in "${patch_dir}"/*.patch; do
+  if ! patch -d "${destination}" -p1 --forward --batch --dry-run --fuzz=0 < "${p}" > /dev/null; then
+    echo "#E: $(basename "${p}") does not apply to the pinned upstream checkout" >&2
+    exit 6
+  fi
+  patch -d "${destination}" -p1 --forward --batch --fuzz=0 --no-backup-if-mismatch < "${p}" > /dev/null
+  echo "#D: applied $(basename "${p}")"
+done
+shopt -u nullglob
 
 echo "#D: prepared build-only copy at ${destination}"
 echo "#D: upstream checkout remains unchanged"
