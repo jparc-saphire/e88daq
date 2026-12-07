@@ -81,7 +81,13 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     settings applied most recently from the page and LATEST fills in the comment set most recently (press SET to use it), also from
     an earlier session. The last three use the session page
     (`../run-control/session-server.py`) under the same proxy and show "unknown" when it cannot be reached. `scripts/webctl-hook.py` runs around
-    RUN and STOP: after RUN it waits until every sampler has connected and then switches the root HBF on; before STOP it switches it off.
+    RUN and STOP: after RUN it waits until every sampler has connected and then switches the root HBF on; before STOP it switches it off
+    and holds STOP until the data path is empty: at least 1 s longer than the TimeFrameBuilder's buffer timeout (so that its last incomplete
+    time frames are sent), and until every FileSink has logged two once-a-second rate lines with nothing received; at most 60 s, after which
+    STOP is published anyway and the hook record has a warning. The devices stay up between the runs of a session, so a time frame still
+    queued at STOP would otherwise be written at the start of the next run's file. The FileSinks receive one time frame as one multipart
+    message (`--multipart true`), so a STOP never splits a time frame between two files, and at STOP they write what is still queued to
+    the run's file before the trailer (`patches/nestdaq-user-impl/0002-filesink-stop-drain.patch`).
     The session ends when every device has exited (END) or on Ctrl-C/SIGTERM, and the HBF is switched off then as well.
     Hook results are in `hooks.jsonl` in the output directory; the post-run record also holds the run number and the run comment.
     The same hooks create and complete the run list entry of every run (`<data-dir>/runlist/runNNNNNN.yaml` with a snapshot of the configuration, see

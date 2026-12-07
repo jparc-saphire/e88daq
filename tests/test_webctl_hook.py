@@ -3,6 +3,8 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -20,8 +22,8 @@ class WebctlHookTests(unittest.TestCase):
         self.hbf.write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\necho "#D: ok"\n'); self.hbf.chmod(0o755)
         (self.out / 'AInput.log').write_text('TCP connected\n')
     def tearDown(self):self.tmp.cleanup()
-    def live(self, event, timeout='0.5'):
-        return hook(self.out, event, '--inputs', 'AInput', '--set-hbfstate', str(self.hbf), '--root', 'root', '--tcp-timeout', timeout)
+    def live(self, event, timeout='0.5', *extra):
+        return hook(self.out, event, '--inputs', 'AInput', '--set-hbfstate', str(self.hbf), '--root', 'root', '--tcp-timeout', timeout, *extra)
     def records(self):return [json.loads(x) for x in (self.out / 'hooks.jsonl').read_text().splitlines()]
     def test_hbf_on_only_after_new_tcp_connection(self):
         self.live('pre-run')
@@ -38,8 +40,47 @@ class WebctlHookTests(unittest.TestCase):
         self.assertFalse(self.calls.exists())
         self.assertEqual(self.records()[-1]['status'], 'FAILED')
     def test_pre_stop_switches_off(self):
-        self.assertEqual(self.live('pre-stop').returncode, 0)
+        self.assertEqual(self.live('pre-stop', '0.5', '--drain-min', '0.2').returncode, 0)
         self.assertEqual(self.calls.read_text().split(), ['root', 'off'])
+        self.assertTrue(self.records()[-1]['drain']['drained'])
+    def rate(self, sink, n):
+        with open(self.out / f'{sink}.log', 'a') as f:f.write(f'[00:00:00][INFO] in[0]: in: {n} (0.5 MB) out: 0 (0 MB)\n')
+    def test_pre_stop_waits_until_the_sinks_stop_receiving(self):
+        (self.out / 'FileSink.log').write_text('[00:00:00][INFO] in[0]: in: 0 (0 MB) out: 0 (0 MB)\n' * 5)  # before the switch-off
+        def feed():
+            while not self.calls.exists():time.sleep(0.02)  # the hook has switched the HBF off
+            time.sleep(0.1)
+            for n in [9, 9, 0, 9, 0, 0]:   # still receiving after the minimum wait, then quiet
+                time.sleep(0.3); self.rate('FileSink', n)
+        th = threading.Thread(target=feed); th.start()
+        t0 = time.monotonic()
+        r = self.live('pre-stop', '0.5', '--drain-logs', 'FileSink', '--drain-min', '0.5', '--drain-timeout', '10')
+        th.join()
+        self.assertEqual(r.returncode, 0)
+        self.assertGreaterEqual(time.monotonic() - t0, 1.8)         # held until the last two quiet lines
+        d = self.records()[-1]['drain']
+        self.assertTrue(d['drained']); self.assertEqual(d['received_after_off'], {'FileSink': 27.0})
+    def test_pre_stop_publishes_stop_after_the_timeout(self):
+        def feed():
+            for _ in range(8):
+                time.sleep(0.2); self.rate('FileSink', 5)
+        (self.out / 'FileSink.log').write_text('')
+        th = threading.Thread(target=feed); th.start()
+        r = self.live('pre-stop', '0.5', '--drain-logs', 'FileSink', '--drain-min', '0.2', '--drain-timeout', '1')
+        th.join()
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('#W:', r.stdout)
+        rec = self.records()[-1]
+        self.assertEqual(rec['status'], 'OK'); self.assertFalse(rec['drain']['drained']); self.assertIn('warning', rec)
+    def test_pre_stop_leaves_out_a_sink_without_a_log(self):
+        r = self.live('pre-stop', '0.5', '--drain-logs', 'FilterSink', '--drain-min', '0.2', '--drain-timeout', '5')
+        self.assertEqual(r.returncode, 0)
+        d = self.records()[-1]['drain']
+        self.assertEqual((d['missing_logs'], d['drained']), (['FilterSink'], True))
+    def test_replay_pre_stop_does_not_wait(self):
+        t0 = time.monotonic()
+        self.assertEqual(hook(self.out, 'pre-stop', '--drain-logs', 'FileSink', '--drain-min', '5').returncode, 0)
+        self.assertLess(time.monotonic() - t0, 3)
     def test_replay_records_only(self):
         self.assertEqual(hook(self.out, 'post-run').returncode, 0)
         self.assertFalse(self.calls.exists())

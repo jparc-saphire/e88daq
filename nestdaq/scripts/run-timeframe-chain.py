@@ -10,6 +10,7 @@ reading boards. All child processes and the Redis instance belong to this invoca
 --webctl ADDR:PORT starts daq-webctl there instead of driving the devices: the state
 transitions and RUN/STOP are taken from the browser, the root HBF is switched on after
 RUN (once every sampler has connected) and off before STOP by nestdaq/scripts/webctl-hook.py,
+which then holds STOP until the FileSinks have stopped receiving (the time frames on the way reach this run's file),
 and the session ends when every device has exited (END in the browser) or on SIGINT/SIGTERM.
 The HBF is switched off again whenever the session ends.
 --sc-filter-prescale N also runs the SC coincidence filter (online-filter/e88-sc-filter-device) on the
@@ -62,6 +63,7 @@ DISCARD_LINE='Discarding data'  # TimeFrameBuilder --discard-output: one error l
 # reach millions of lines (5 GB in 8 hours), so they are counted and left out of TimeFrameBuilder.log like DISCARD_LINE.
 FLOOD_LINES=('#D Output incomplete TF','#D TFB Fail.')
 ANALYZER_MEMORY_GB=64  # address-space limit of the online analyzer; 0 = none
+TFB_BUFFER_TIMEOUT_MS=2000  # the TimeFrameBuilder sends a time frame still incomplete after this long
 TFB_OUT_BUFFER=10000  # messages queued between the TimeFrameBuilder and the FileSink, on each side (about 5 s of time frames)
 
 
@@ -366,14 +368,14 @@ def main():
         for svc in devices:r('SETEX',f'daq_service:{svc}:{svc}-{tag}:presence',120,'owned-launcher-placeholder')
         common=['-S',f'<{a.prefix}/lib64','-P','daq_service','-P','parameter_config','--registry-uri',f'tcp://127.0.0.1:{port}/0','--parameter-config-uri',f'tcp://127.0.0.1:{port}/2','--severity','debug','--color','0']
         def command(service,exe,args):return [exe,*common,'--service-name',service,'--id',f'{service}-{tag}',*args]
-        if not a.no_file:launch('FileSink',command('FileSink',a.prefix/'bin/FileSink',['--in-chan-name','in','--prefix',data_file.parent,'--run-number-format','run{:06d}','--run_number',str(a.run_number),'--ext','.dat','--openmode','create','--discard','false','--multipart','false']))
+        if not a.no_file:launch('FileSink',command('FileSink',a.prefix/'bin/FileSink',['--in-chan-name','in','--prefix',data_file.parent,'--run-number-format','run{:06d}','--run_number',str(a.run_number),'--ext','.dat','--openmode','create','--discard','false','--multipart','true']))
         if sc_filter:
             settings_file=a.output/'run-settings.txt'
             first_kind,first_factor,initial_note=run_settings.starting_settings(kind,factor,a.initial_filter_settings,bool(a.e88_param and a.e88_param.is_file()))
             if initial_note:print('#W: '+initial_note,file=sys.stderr,flush=True)
             run_settings.write(settings_file,first_kind,first_factor)
             for (fname,sname),sfx in zip(fnames,suffixes):
-                launch(sname,command(sname,a.prefix/'bin/FileSink',['--in-chan-name','in','--prefix',data_file.parent,'--run-number-format','run{:06d}_'+sfx,'--run_number',str(a.run_number),'--ext','.dat','--openmode','create','--discard','false','--multipart','false']))
+                launch(sname,command(sname,a.prefix/'bin/FileSink',['--in-chan-name','in','--prefix',data_file.parent,'--run-number-format','run{:06d}_'+sfx,'--run_number',str(a.run_number),'--ext','.dat','--openmode','create','--discard','false','--multipart','true']))
                 args=['--in-chan-name','in','--out-chan-name','out','--run_number',str(a.run_number),'--marks-dir',data_file.parent,'--kind',kind,'--prescale',str(factor),
                       '--run-settings',settings_file,'--suffix',sfx]
                 # The parameters are given to the plain prescale too when known, so that a run can switch to the SC filter.
@@ -393,7 +395,7 @@ def main():
                                f'name=data-in,type=pull,method=connect,address=ipc://@/tmp/nestdaq//TimeFrameBuilder/TimeFrameBuilder-{tag}/dqm[0],rcvBufSize=4',
                                f'name=data-out,type=push,method=bind,address=tcp://{a.dqm_bind},sndBufSize=4'])
         for group in ['TimeFrameBuilder',f'TimeFrameBuilder-{tag}']:r('HSET','parameters:'+group,'metrics-uri',f'tcp://127.0.0.1:{port}/0',db=2)
-        launch('TimeFrameBuilder',command('TimeFrameBuilder',a.prefix/'bin/TimeFrameBuilder',['--in-chan-name','in','--out-chan-name','out','--buffer-timeout','2000','--buffer-depth-limit','10000','--output-incomplete-tf','true','--discard-output','true' if a.no_file else 'false']),drop=(DISCARD_LINE,*FLOOD_LINES) if a.no_file else FLOOD_LINES)
+        launch('TimeFrameBuilder',command('TimeFrameBuilder',a.prefix/'bin/TimeFrameBuilder',['--in-chan-name','in','--out-chan-name','out','--buffer-timeout',str(TFB_BUFFER_TIMEOUT_MS),'--buffer-depth-limit','10000','--output-incomplete-tf','true','--discard-output','true' if a.no_file else 'false']),drop=(DISCARD_LINE,*FLOOD_LINES) if a.no_file else FLOOD_LINES)
         for index,(svc,role) in enumerate(roles.items()):
             b=setup['data_sources'][role];report['sources'][svc]={'endpoint':b['endpoint'],'serial':b['serial'],'tdc_type':b['tdc_type_label']}
             if a.replay:
@@ -492,6 +494,9 @@ def run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_pre
     hook=[sys.executable,str(ROOT/'nestdaq/scripts/webctl-hook.py')]
     opts=['--output',str(a.output),'--redis-port',str(port),'--inputs',*([] if a.replay else inputs)]
     if a.set_hbfstate:opts+=['--set-hbfstate',str(a.set_hbfstate.resolve()),'--root',setup['timing_root']['endpoint']]
+    # Before STOP the hook waits until the time frames still on the way have reached the files (webctl-hook.py, pre-stop).
+    sinks=[d for d in devices if d=='FileSink' or d.startswith('FilterSink')]
+    opts+=['--drain-min',f'{TFB_BUFFER_TIMEOUT_MS/1000+1:g}','--drain-logs',*sinks]
     hooks={f'--{e}':shlex.join(hook+[e]+opts) for e in ['pre-run','post-run','pre-stop','post-stop']}
     command=[a.prefix/'bin/daq-webctl','--http-uri',f'http://{a.webctl}','--redis-uri',f'tcp://127.0.0.1:{port}/0']
     # The controller page of this repository (nestdaq/webctl): state colours, whether data is saved, filter settings.
