@@ -37,6 +37,14 @@ ROOT_INCLUDE_PATH=<custom-plot>/root \
 hul/mtx/tools/prepare_reverse_matrix.py --histograms <dir> --routing <pairs.csv> --output <new dir>
 ```
 
+`link_mtx_inputs.py` links the HUL-MTX block of the wiring sheet to the SC and MRPC clusters by signal label and writes the pairs
+with the HUL bank and channel labels of a mask (`--corrected-sc-labels` applies the corrected labels of the last SC groups):
+
+```bash
+hul/mtx/tools/link_mtx_inputs.py --sheet2 <sheet.csv> --members <members.csv> --logical-bindings <bindings.csv> \
+  [--corrected-sc-labels] --output <new dir>
+```
+
 `prepare_reverse_matrix.py` writes the pairs and runs `make_mtx_tables.py` into `<new dir>/param`, decodes the two 2D tables
 again, and records the generator's git blob in `validation-summary.json`. `make_mtx_tables.py` can also be run on a pairs CSV
 directly (see its header). `matrix_field_overlay.C` compares the masks of two field settings. The two ROOT macros that draw
