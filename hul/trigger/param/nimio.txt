@@ -1,13 +1,11 @@
-IOM::NIMOUT1  1
+IOM::NIMOUT1  18
 IOM::NIMOUT2  1
-IOM::NIMOUT3  2
-IOM::NIMOUT4  6
-# IOM::NIMOUT4  123 ## fixed because this nimout is also used as e88 trigger 
-# IOM::NIMOUT1  1 
-# IOM::NIMOUT2  2
-# IOM::NIMOUT3  121
-# IOM::NIMOUT4  114
-
+IOM::NIMOUT3  12
+IOM::NIMOUT4  17
+# IOM::NIMOUT1  1
+# IOM::NIMOUT2  6
+# IOM::NIMOUT3  12
+# IOM::NIMOUT4  6
 			##########################################
 			##	0	BH1_RGN2A		##
 			##	1	BH2_RGN2A		## ## input ch2 (SCOR)

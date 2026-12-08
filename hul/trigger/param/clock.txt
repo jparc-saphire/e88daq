@@ -431,12 +431,12 @@ RGN3::GATE_R2D		3	#  0: Off,  1: Spill On,  2: Spill Off,  3: OR
 RGN3::GATE_R2E		3	#  0: Off,  1: Spill On,  2: Spill Off,  3: OR
 RGN3::GATE_R2F		3	#  0: Off,  1: Spill On,  2: Spill Off,  3: OR
 
-RGN3::SEL_R2A		1	#  0: Off,  1: On
-RGN3::SEL_R2B		1	#  0: Off,  1: On
-RGN3::SEL_R2C		1	#  0: Off,  1: On
-RGN3::SEL_R2D		1	#  0: Off,  1: On
-RGN3::SEL_R2E		1	#  0: Off,  1: On
-RGN3::SEL_R2F		1	#  0: Off,  1: On
+RGN3::SEL_R2A		0	#  0: Off,  1: On
+RGN3::SEL_R2B		0	#  0: Off,  1: On
+RGN3::SEL_R2C		0	#  0: Off,  1: On
+RGN3::SEL_R2D		0	#  0: Off,  1: On
+RGN3::SEL_R2E		0	#  0: Off,  1: On
+RGN3::SEL_R2F		0	#  0: Off,  1: On
 
 ###############################################################################
 #                                                                             #
@@ -448,6 +448,6 @@ RGN4::SEL_RSV2		0	#  0: Off,  1: On
 RGN4::SEL_CLK10M	0	#  0: Off,  1: On
 RGN4::SEL_CLK1M		0	#  0: Off,  1: On
 RGN4::SEL_CLK100k	0	#  0: Off,  1: On
-RGN4::SEL_CLK10k	1	#  0: Off,  1: On
+RGN4::SEL_CLK10k	0	#  0: Off,  1: On
 RGN4::SEL_CLK1k		1	#  0: Off,  1: On
 RGN4::GATE		3	#  0: Off,  1: Spill On,  2: Spill Off,  3: OR
