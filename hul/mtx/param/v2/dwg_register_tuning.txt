@@ -1,0 +1,33 @@
+# Delay & width generator of MTX3D-E03E42. Delay 0-31, width 1-32, LSB 2.857 ns (350 MHz). 
+# PROVISIONAL: delay and width are not tuned to the SC and MRPC timing.
+MTX2D1::Tof::Delay 0
+MTX2D1::TofExt::Delay 0
+MTX2D1::Sch::Delay 0
+MTX2D1::Trig::Delay 0
+
+MTX2D1::Tof::Width 32
+MTX2D1::TofExt::Width 10
+MTX2D1::Sch::Width 32
+MTX2D1::Trig::Width 32
+
+MTX2D2::Tof::Delay 0
+MTX2D2::TofExt::Delay 0
+MTX2D2::Sch::Delay 0
+MTX2D2::Trig::Delay 0
+
+MTX2D2::Tof::Width 32
+MTX2D2::TofExt::Width 10
+MTX2D2::Sch::Width 32
+MTX2D2::Trig::Width 32
+
+MTX3D::Tof::Delay 0
+MTX3D::TofExt::Delay 0
+MTX3D::Sch::Delay 0
+MTX3D::Bh2::Delay 0
+MTX3D::Trig::Delay 0
+
+MTX3D::Tof::Width 32
+MTX3D::TofExt::Width 10
+MTX3D::Sch::Width 32
+MTX3D::Bh2::Width 10
+MTX3D::Trig::Width 32
