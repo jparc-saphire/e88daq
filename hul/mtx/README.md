@@ -74,4 +74,8 @@ hul/mtx/mtxctl.py write matrix2d <file> --index 1 --ip <ip> --out <new dir> [--s
 
 The board address is given on the command line or in `HUL_MTX_IP`. The matrix patterns and the delay/width registers are write-only
 through these programs: a successful write means that no program error was seen, not that the board holds the pattern.
+`script/nimo.sh FILE`, `script/dwg.sh FILE`, `script/mtx2d1.sh FILE` and `script/mtx2d2.sh FILE` write a NIM output file, a delay/width
+generator file, or a 2D matrix file to matrix 2D-1 or 2D-2 through `mtxctl.py write`
+(a bare name is looked up in `param/`, then `param/v2/`). They take the board address from `HUL_MTX_IP` or from `script/board.env`
+(`HUL_MTX_IP=...`, ignored by Git) and keep the report in `hul/mtx/evidence/` (ignored by Git: it holds the board address).
 `tests/test_mtxctl.py` runs `mtxctl.py` against fake programs. `param/nimo-trig.txt` puts the triggers of matrix 2D-1, 2D-2 and 3D on NIM OUT1..3.

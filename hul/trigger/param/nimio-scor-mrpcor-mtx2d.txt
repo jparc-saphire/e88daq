@@ -1,0 +1,134 @@
+IOM::NIMOUT1  18
+IOM::NIMOUT2  1
+IOM::NIMOUT3  12
+IOM::NIMOUT4  17
+# IOM::NIMOUT1  1
+# IOM::NIMOUT2  6
+# IOM::NIMOUT3  12
+# IOM::NIMOUT4  6
+			##########################################
+			##	0	BH1_RGN2A		##
+			##	1	BH2_RGN2A		## ## input ch2 (SCOR)
+			##	2	BAC_RGN2A		## ## input ch3 (RPCOR)
+			##	3	HTOF_RGN2A		##
+			##	4	OTHER1_RGN2A		##
+			##	5	OTHER2_RGN2A		##
+			##	6	BEAM_RGN2A		##
+			##	7	PVAC_RGN2A		##
+			##	8	FAC_RGN2A		##
+			##	9	TOF_RGN2A		##
+			##	10	LAC_RGN2A		##
+			##	11	WC_RGN2A		##
+			##	12	MTX2D1_RGN2A		##
+			##	13	MTX2D2_RGN2A		##
+			##	14	MTX3D_RGN2A		##
+			##	15	OTHER3_RGN2A		##
+			##	16	OTHER4_RGN2A		##
+			##	17	SCAT_RGN2A		##
+			##	18	BH1_RGN2B		##
+			##	19	BH2_RGN2B		##
+			##	20	BAC_RGN2B		##
+			##	21	HTOF_RGN2B		##
+			##	22	OTHER1_RGN2B		##
+			##	23	OTHER2_RGN2B		##
+			##	24	BEAM_RGN2B		##
+			##	25	PVAC_RGN2B		##
+			##	26	FAC_RGN2B		##
+			##	27	TOF_RGN2B		##
+			##	28	LAC_RGN2B		##
+			##	29	WC_RGN2B		##
+			##	30	MTX2D1_RGN2B		##
+			##	31	MTX2D2_RGN2B		##
+			##	32	MTX3D_RGN2B		##
+			##	33	OTHER3_RGN2B		##
+			##	34	OTHER4_RGN2B		##
+			##	35	SCAT_RGN2B		##
+			##	36	BH1_RGN2C		##
+			##	37	BH2_RGN2C		##
+			##	38	BAC_RGN2C		##
+			##	39	HTOF_RGN2C		##
+			##	40	OTHER1_RGN2C		##
+			##	41	OTHER2_RGN2C		##
+			##	42	BEAM_RGN2C		##
+			##	43	PVAC_RGN2C		##
+			##	44	FAC_RGN2C		##
+			##	45	TOF_RGN2C		##
+			##	46	LAC_RGN2C		##
+			##	47	WC_RGN2C		##
+			##	48	MTX2D1_RGN2C		##
+			##	49	MTX2D2_RGN2C		##
+			##	50	MTX3D_RGN2C		##
+			##	51	OTHER3_RGN2C		##
+			##	52	OTHER4_RGN2C		##
+			##	53	SCAT_RGN2C		##
+			##	54	BH1_RGN2D		##
+			##	55	BH2_RGN2D		##
+			##	56	BAC_RGN2D		##
+			##	57	HTOF_RGN2D		##
+			##	58	OTHER1_RGN2D		##
+			##	59	OTHER2_RGN2D		##
+			##	60	BEAM_RGN2D		##
+			##	61	PVAC_RGN2D		##
+			##	62	FAC_RGN2D		##
+			##	63	TOF_RGN2D		##
+			##	64	LAC_RGN2D		##
+			##	65	WC_RGN2D		##
+			##	66	MTX2D1_RGN2D		##
+			##	67	MTX2D2_RGN2D		##
+			##	68	MTX3D_RGN2D		##
+			##	69	OTHER3_RGN2D		##
+			##	70	OTHER4_RGN2D		##
+			##	71	SCAT_RGN2D		##
+			##	72	BH1_RGN2E		##
+			##	73	BH2_RGN2E		##
+			##	74	BAC_RGN2E		##
+			##	75	HTOF_RGN2E		##
+			##	76	OTHER1_RGN2E		##
+			##	77	OTHER2_RGN2E		##
+			##	78	BEAM_RGN2E		##
+			##	79	PVAC_RGN2E		##
+			##	80	FAC_RGN2E		##
+			##	81	TOF_RGN2E		##
+			##	82	LAC_RGN2E		##
+			##	83	WC_RGN2E		##
+			##	84	MTX2D1_RGN2E		##
+			##	85	MTX2D2_RGN2E		##
+			##	86	MTX3D_RGN2E		##
+			##	87	OTHER3_RGN2E		##
+			##	88	OTHER4_RGN2E		##
+			##	89	SCAT_RGN2E		##
+			##	90	BH1_RGN2F		##
+			##	91	BH2_RGN2F		##
+			##	92	BAC_RGN2F		##
+			##	93	HTOF_RGN2F		##
+			##	94	OTHER1_RGN2F		##
+			##	95	OTHER2_RGN2F		##
+			##	96	BEAM_RGN2F		##
+			##	97	PVAC_RGN2F		##
+			##	98	FAC_RGN2F		##
+			##	99	TOF_RGN2F		##
+			##	100	LAC_RGN2F		##
+			##	101	WC_RGN2F		##
+			##	102	MTX2D1_RGN2F		##
+			##	103	MTX2D2_RGN2F		##
+			##	104	MTX3D_RGN2F		##
+			##	105	OTHER3_RGN2F		##
+			##	106	OTHER4_RGN2F		##
+			##	107	SCAT_RGN2F		##
+			##	108	TRIG_PS_R2A		##
+			##	109	TRIG_PS_R2B		##
+			##	110	TRIG_PS_R2C		##
+			##	111	TRIG_PS_R2D		##
+			##	112	TRIG_PS_R2E		##
+			##	113	TRIG_PS_R2F		##
+			##	114	TRIG_PSOR_A		##
+			##	115	TRIG_PSOR_B		##
+			##	116	EXT_CLOCK		##
+			##	117	CLOCK_10MHz		##
+			##	118	CLOCK_1MHz		##
+			##	119	CLOCK_100kHz		##
+			##	120	CLOCK_10kHz		##
+			##	121	CLOCK_1kHz		##
+			##	122	RESERVE2		##
+			##	123	LEVEL1_OR		##
+			##########################################

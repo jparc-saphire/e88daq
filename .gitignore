@@ -23,6 +23,8 @@ __pycache__/
 /hul/trigger/software/
 # HUL matrix programs built by hul/mtx/build-tools.sh
 /hul/mtx/software/
+# Write reports of hul/mtx/mtxctl.py and its scripts (they hold the board address)
+/hul/mtx/evidence/
 # Read-back logs of the HUL trigger programs run by hand, and editor autosave files
 /hul/trigger/last.log
 /hul/trigger/nimio.log

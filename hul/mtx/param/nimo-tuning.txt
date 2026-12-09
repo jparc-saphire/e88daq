@@ -1,0 +1,11 @@
+# NIM output selection. 0 Trig3D, 1 Trig2Dveto1, 2 Trig2Dveto2, 3 Trig2D1, 4 Trig2D2, 5 tofOR, 6 schOR, 7 bh2OR
+# OUT1..3 are the triggers of matrix 2D-1, matrix 2D-2 and matrix 3D; OUT4 stays schOR as in v2/nimo_register.txt.
+OUT1  3
+OUT2  6
+OUT3  5
+OUT4  6
+
+# OUT1: TRG NimIn1 (2D-1)
+# OUT2: TRG NimIn2 (2D-2)
+# OUT3: TRG NimIn3 (3D)
+# OUT4: TRG NimIn4

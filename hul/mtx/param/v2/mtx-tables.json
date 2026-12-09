@@ -44,7 +44,8 @@
  ],
  "accepted": {
   "narrow": 65,
-  "1bin": 125
+  "1bin": 125,
+  "allacc": 264
  },
  "files": {
   "matrix2d_narrow.txt": "2b32e99da845c2472e0c07c6ecd40e6683dc8b71d3129fa323709da4700abbf0",
@@ -52,6 +53,7 @@
   "matrix3d_off.txt": "4e2633280d08b91f39d2d1602e6d8e548ee4f573caa205f3e0ae606629cce2ed",
   "dwg_register.txt": "e1480ab880e670fec852942c1896e0b59597a002f03f878a1eb117bfda883a77",
   "nimo_register.txt": "e62345810459564557fbec8e4cfec061774021765123012f0c37a5304de5cf37",
-  "matrix2d_off.txt": "b28d2963ea1ec51807c184d578812995528d466258b6e9bc9142cb940a9a096b"
+  "matrix2d_off.txt": "b28d2963ea1ec51807c184d578812995528d466258b6e9bc9142cb940a9a096b",
+  "matrix2d_allacc.txt": "fc40a006c2eb60a93aa3b48381657d4abbccb275e955134a93ea014af25032ca"
  }
 }
