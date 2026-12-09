@@ -94,7 +94,7 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   sending (the bus-bridge write command cannot be built; the only writes are the base FPGA's bridge transmit and
   execute registers), sends one byte per transaction, and never resends. Before the first SEM read it checks the
   base and mezzanine firmware versions (BCT `0xE010`, 32 bits) against `expected_base_version` and
-  `expected_mezzanine_version`. A timeout, bus error, malformed reply or version mismatch stops the board: the
+  `expected_mezzanine_version` (one value or a list of accepted values). A timeout, bus error, malformed reply or version mismatch stops the board: the
   collector does not access it again, and writes `<archive_dir>/sem-stopped/<board>.json` with the reason and the
   last packet, so that a restarted collector keeps away from it too. Remove that file after checking the board to
   resume. The scaler reader is not affected by this stop.

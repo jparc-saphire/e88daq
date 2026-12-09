@@ -178,6 +178,14 @@ def parse_version(value):
     return value
 
 
+def parse_versions(value):
+    """One version or a non-empty list of accepted versions (for example two firmware variants)."""
+    values = value if isinstance(value, list) else [value]
+    if not values:
+        raise ValueError('at least one firmware version is needed')
+    return {parse_version(v) for v in values}
+
+
 class FpgaState:
     def __init__(self):
         self.count = None
@@ -200,8 +208,8 @@ class SemMonitor:
         self.every = options.get('every_cycles', 1)
         if not math.isfinite(self.timeout) or not 0 < self.timeout <= 2 or type(self.every) is not int or self.every < 1:
             raise ValueError('sem: rbcp_timeout_seconds must be in (0, 2], every_cycles a positive integer')
-        self.base_version = parse_version(options['expected_base_version'])
-        self.mzn_version = parse_version(options['expected_mezzanine_version'])
+        self.base_versions = parse_versions(options['expected_base_version'])
+        self.mzn_versions = parse_versions(options['expected_mezzanine_version'])
         wanted = options['boards']
         if not isinstance(wanted, dict) or not wanted:
             raise ValueError('sem: boards must map board names to their slot lists')
@@ -252,11 +260,11 @@ class SemMonitor:
             t0 = time.monotonic()
             if name not in self.identified:
                 found = board.base(BASE_VERSION, 4)
-                if found != self.base_version:
+                if found not in self.base_versions:
                     raise BoardStopped(ip, 'IDENTITY_MISMATCH', f'base 0x{found:08x}')
                 for slot in slots:
                     found = board.mzn(slot, MZN_VERSION, 4)
-                    if found != self.mzn_version:
+                    if found not in self.mzn_versions:
                         raise BoardStopped(ip, 'IDENTITY_MISMATCH', f'{slot} 0x{found:08x}')
                 self.identified.add(name)
             for fpga in fpgas:

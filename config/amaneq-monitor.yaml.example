@@ -48,6 +48,6 @@ listen: 127.0.0.1:PORT             # Prometheus metrics at /metrics
 # sem:
 #   boards: {board-a: [up, low], board-b: [up]}
 #   expected_base_version: 0x00000000
-#   expected_mezzanine_version: 0x00000000
+#   expected_mezzanine_version: [0x00000000]   # one value or a list (e.g. both installed firmware variants)
 #   every_cycles: 15            # SEM read every 15 scaler cycles
 #   rbcp_timeout_seconds: 1.0   # per transaction, no retransmission

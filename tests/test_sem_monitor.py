@@ -158,6 +158,14 @@ class SemMonitorTest(unittest.TestCase):
         self.assertEqual(sem_reads, [])
         self.assertIn('0x804c0208', (pathlib.Path(self.tmp.name) / 'sem-stopped' / 'a.json').read_text())
 
+    def test_list_of_accepted_mezzanine_versions(self):
+        self.board.mezzanines[LOWER].version = 0x804d0209
+        self.cfg['sem']['expected_mezzanine_version'] = ['0x804c0209', 0x804d0209]
+        self.assertTrue(all(r['ok'] for r in self.monitor().read_all()['boards']['a'].values()))
+        self.cfg['sem']['expected_mezzanine_version'] = []
+        with self.assertRaises(ValueError):
+            self.monitor()
+
     def test_base_identity_mismatch(self):
         self.board.version = 0xc4800209
         self.assertEqual(self.monitor().read_all()['boards']['a']['base']['error'], 'stopped:IDENTITY_MISMATCH')
