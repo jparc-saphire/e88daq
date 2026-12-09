@@ -58,6 +58,15 @@ class ConfigTests(unittest.TestCase):
                     m.load_config(cfg)
 
 
+class MismatchedTests(unittest.TestCase):
+    def test_only_inversions_that_writing_can_set(self):
+        config = {'expected_version': None, 'boards': {'a': {'up': {'inversion': 1}, 'low': {'inversion': 0}}, 'b': {'up': {'inversion': 1}, 'low': {'inversion': None}}}}
+        row = lambda inv, fw='wotot': {'version': '0x%08x' % (WOTOT if fw == 'wotot' else TOT), 'firmware': fw, 'control': 4 * inv, 'inversion': inv}
+        found = {'a': {'up': row(0), 'low': row(1)}, 'b': {'up': row(0, 'tot'), 'low': row(1)}}
+        self.assertEqual(m.mismatched(found, config), [('a', 'up'), ('a', 'low')])
+        self.assertEqual(len(m.evaluate(found, config)[0]), 3)
+
+
 class SurveyTests(unittest.TestCase):
     def test_survey_reads_only(self):
         with tempfile.TemporaryDirectory() as d:

@@ -31,6 +31,7 @@ mznctl.py set    ... --writer <write_mzn_register> --yes                        
 - Every command leaves `<new-dir>/report.json` (readings, written values, problems).
 - `daqctl.py status|run --mezzanines <config> --mzn-reader <read_mzn_register>` reads the same registers (read only), puts them in the report,
   and `run` refuses when a configured inversion differs. The readings go to the run list entry (`daq.samplers[].mezzanines`).
+  With `--mzn-writer <write_mzn_register>`, `run` sets the inversions itself when they are the only difference (see `../run-control/README.md`).
 
 ## Mezzanine scaler monitor
 

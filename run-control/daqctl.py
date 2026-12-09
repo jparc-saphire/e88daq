@@ -158,6 +158,8 @@ def main(argv=None):
     ap.add_argument('--hul-trgctl', metavar='TRGCTL', help='run: path of hul/trigger/trgctl.py; reads the HUL trigger firmware version (read only) for the run list entries (needs HUL_TRIGGER_IP)')
     ap.add_argument('--mezzanines', metavar='CONFIG', help='status/run: read version and control register of the HR-TDC mezzanines named in this file (read only); run refuses if a configured polarity inversion differs; needs --mzn-reader')
     ap.add_argument('--mzn-reader', metavar='TOOL', help='amaneq-soft read_mzn_register, for --mezzanines')
+    ap.add_argument('--mzn-writer', metavar='TOOL', help='run: amaneq-soft write_mzn_register; when the only differences from --mezzanines are '
+                    'polarity inversions, set them (as mznctl.py set) and check again instead of refusing. Writes to the boards')
     ap.add_argument('--hul-state', metavar='DIR', help='run: directory where trgctl.py --state-dir leaves last-register.json and last-nimio.json; the run list entries name the parameter files from it')
     args = ap.parse_args(argv)
     out = pathlib.Path(args.out).resolve()
@@ -195,6 +197,8 @@ def main(argv=None):
             raise ValueError('--mezzanines and --mzn-reader go together')
         if args.mezzanines and args.action == 'prepare':
             raise ValueError('--mezzanines applies to status and run only')
+        if args.mzn_writer and (args.action != 'run' or not args.mezzanines):
+            raise ValueError('--mzn-writer applies to run with --mezzanines only')
         if args.analyzer_http and (args.action != 'run' or args.builder != 'timeframe'):
             raise ValueError('--analyzer-http applies to the timeframe run only')
         if args.analyzer_http:
@@ -237,9 +241,19 @@ def main(argv=None):
             raise RuntimeError('one or more board links are down')
         if args.mezzanines:
             mzn_config = mznctl.load_config(args.mezzanines)
-            found = mznctl.survey(lambda cmd: invoke(cmd, events), args.mzn_reader, {n: b['endpoint'] for n, b in boards.items()}, mzn_config)
+            mzn_run = lambda cmd: invoke(cmd, events)
+            endpoints = {n: b['endpoint'] for n, b in boards.items()}
+            found = mznctl.survey(mzn_run, args.mzn_reader, endpoints, mzn_config)
             problems, warnings = mznctl.evaluate(found, mzn_config)
-            problems += mznctl.completeness(mzn_config, [n for n, b in boards.items() if b['role'] == 'hrtdc'])
+            missing = mznctl.completeness(mzn_config, [n for n, b in boards.items() if b['role'] == 'hrtdc'])
+            # Reloading a mezzanine FPGA (power cycle) clears the inversion. With --mzn-writer the run sets it again when
+            # that is the only difference; anything else (firmware, an incomplete configuration) still refuses the run.
+            if args.mzn_writer and problems and not missing and len(mznctl.mismatched(found, mzn_config)) == len(problems):
+                result['mezzanines_set'] = mznctl.apply(mzn_run, args.mzn_reader, args.mzn_writer, endpoints, mzn_config)
+                print('#I: mezzanine polarity inversion set: ' + '; '.join(problems), file=sys.stderr)
+                found = mznctl.survey(mzn_run, args.mzn_reader, endpoints, mzn_config)
+                problems, warnings = mznctl.evaluate(found, mzn_config)
+            problems += missing
             result['mezzanines'] = mznctl.record(found)
             for line in warnings:
                 result.setdefault('warnings', []).append(line)

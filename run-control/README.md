@@ -21,7 +21,11 @@ version for the run list; needs `HUL_TRIGGER_IP`, see `../config/hul-trigger.env
 (where `trgctl.py --state-dir` leaves the last parameter files written).
 `status` and `run` also take `--mezzanines <config> --mzn-reader <read_mzn_register>`: read the HR-TDC mezzanines' firmware version and control
 register (read only, see `../amaneq/README.md`). The readings go to the report and the run list entry; `run` refuses when a polarity inversion
-named in the configuration is not set, and warns when a firmware version is not the expected one.
+named in the configuration is not set, and warns when a firmware version is not the expected one. With `--mzn-writer <write_mzn_register>`,
+`run` instead sets the inversions (as `mznctl.py set`, reading them back) when they are the only difference, and checks again; it
+still refuses for anything that writing cannot fix (firmware without inversion, an incomplete configuration). Reloading the mezzanine
+FPGAs (a power cycle) clears the inversion, so this saves the separate `mznctl.py set` before the next session. Give reader and writer
+wrappers that take the shared board-access lock.
 
 - The setup file is `config/local/setup.yaml` (template: `config/setup.yaml.example`); pass another one with `--manifest`.
   Every entry of `data_sources` needs a board entry of the same name under `operational_control.boards`, and exactly one board has the role `receiver`.

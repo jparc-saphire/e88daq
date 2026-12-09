@@ -200,6 +200,32 @@ class WebctlTests(unittest.TestCase):
             with patch.object(m.mznctl,'survey',return_value={}):
                 rc=m.main(SETUP+['run','--reader','/r','--mezzanines',str(cfg),'--mzn-reader','/mr','--out',d+'/run','--run-number','42','--data-dir',d,'--set-hbfstate','/h','--writer','/w','--prescale-filter','100'])
             capture.assert_not_called();self.assertEqual(rc,2)
+    def mzn_writer_run(self, rows, cfg_text='boards:\n  hrtdc: {slots: [up], inversion: 1}\n', extra=()):
+        with tempfile.TemporaryDirectory() as d, patch.object(m,'inspect',return_value={'linked':True,'ready':True}), patch.object(m,'read',return_value=0), patch.object(m,'capture_with_receiver_output',side_effect=RuntimeError('stop after preflight')) as capture:
+            cfg=pathlib.Path(d,'mzn.yaml');cfg.write_text(cfg_text)
+            with patch.object(m.mznctl,'survey',side_effect=rows) as survey, patch.object(m.mznctl,'apply',return_value=[{'board':'hrtdc','slot':'up','old':0,'new':4,'written':True,'read_back':4}]) as apply:
+                rc=m.main(SETUP+['run','--reader','/r','--mezzanines',str(cfg),'--mzn-reader','/mr','--mzn-writer','/mw','--out',d+'/run','--run-number','42','--data-dir',d,'--set-hbfstate','/h','--writer','/w','--prescale-filter','100']+list(extra))
+            report=json.loads(pathlib.Path(d,'run','report.json').read_text())
+            return rc,report,capture,survey,apply
+    def test_run_with_mzn_writer_sets_a_cleared_inversion_and_goes_on(self):
+        row = lambda c, fw='wotot': {'version': '0x804d0209', 'firmware': fw, 'control': c, 'inversion': 1 if c & 4 else 0}
+        rc,report,capture,survey,apply=self.mzn_writer_run([{'hrtdc':{'up':row(0)}},{'hrtdc':{'up':row(4)}}])
+        apply.assert_called_once();self.assertEqual(survey.call_count,2);capture.assert_called_once()
+        self.assertEqual(report['mezzanines_set'][0]['read_back'],4)
+        self.assertEqual(report['mezzanines']['hrtdc']['up']['inversion'],1)
+        self.assertNotIn('mezzanine settings differ',report.get('error',''))
+    def test_run_with_mzn_writer_still_refuses_what_writing_cannot_fix(self):
+        row = {'version': '0x804d0208', 'firmware': 'tot', 'control': 0, 'inversion': 0}
+        rc,report,capture,survey,apply=self.mzn_writer_run([{'hrtdc':{'up':row}}])
+        self.assertEqual(rc,2);apply.assert_not_called();capture.assert_not_called()
+        self.assertIn('firmware is tot',report['error'])
+    def test_run_with_mzn_writer_does_not_write_when_the_configuration_is_incomplete(self):
+        row = {'version': '0x804d0209', 'firmware': 'wotot', 'control': 0, 'inversion': 0}
+        rc,report,capture,survey,apply=self.mzn_writer_run([{'hrtdc':{'up':row,'low':row}}],cfg_text='boards:\n  hrtdc: {slots: [up, low], inversion: {up: 1}}\n')
+        self.assertEqual(rc,2);apply.assert_not_called();capture.assert_not_called()
+    def test_mzn_writer_needs_run_and_mezzanines(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(m.main(SETUP+['status','--reader','/r','--mzn-writer','/mw','--out',d+'/run']),2)
     def test_status_reports_the_mezzanine_mismatch_without_failing(self):
         rc,report,_=self.mezzanine_run('status',0)
         self.assertEqual(rc,0)

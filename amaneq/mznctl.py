@@ -123,6 +123,21 @@ def survey(run, reader, endpoints, config):
     return result
 
 
+def mismatched(found, config):
+    """Mezzanines whose polarity inversion differs from the configuration and that `apply` can set (the firmware has the
+    inversion, or the configuration asks for none). These are the problems of `evaluate` that writing fixes."""
+    out = []
+    for name, slots in found.items():
+        for slot, row in slots.items():
+            want = config['boards'][name][slot]['inversion']
+            if want is None or row['inversion'] == want:
+                continue
+            if want and row['firmware'] != 'wotot':
+                continue
+            out.append((name, slot))
+    return out
+
+
 def evaluate(found, config):
     """Compares a survey with the configuration. Returns (problems, warnings)."""
     problems, warnings = [], []
