@@ -5,6 +5,7 @@
   Added: state transition buttons that can be pressed only from the state the transition starts from,
   colour on the current state of each service, whether the session saves data, and the settings of the
   side-output filter for the next RUN. The last two use the session page (session/*.json under the same proxy).
+  After END PROCESS the page goes to the session page (session/) once the session has ended.
 -->
 <html lang="ja">
 <head>
@@ -623,7 +624,11 @@
         function PollRecording() {
             fetch('session/recording.json', { cache: 'no-store' })
                 .then(r => r.ok ? r.json() : null).catch(() => null)
-                .then(j => { recording = j; UpdateRecording(); });
+                .then(j => {
+                    recording = j; UpdateRecording();
+                    // After END PROCESS: go to the session page, to start the next session, once this one has ended.
+                    if (endPressed && j && !j.session_running) location.href = 'session/';
+                });
         }
 
         const FILTER_NAMES = {'sc': 'SC coincidence + prescale', 'sc-mrpc': 'SC x MRPC coincidence + prescale', 'sc-mrpc-pairs': 'SC x MRPC coincidence, unpaired hits removed + prescale', 'trigger': 'E88 trigger + prescale', 'prescale': 'prescale only', 'off': 'off'};
@@ -804,6 +809,7 @@
         const STEADY_STATES = ['IDLE', 'DEVICE READY', 'READY', 'RUNNING'];
         const PRESS_HOLD_MS = 5000, STUCK_MS = 30000;
         let socketClosed = false, pressed = null;  // pressed: {until, key} after a button was pressed
+        let endPressed = false;                     // END PROCESS was pressed in this page (see PollRecording)
         let lastKey = '', keySince = Date.now();   // when the targeted states last changed
 
         function SelectedTexts(id) {
@@ -852,7 +858,8 @@
             const mode = TransitionMode();
             document.querySelectorAll('button.btn-transition').forEach(b => { b.disabled = !mode.allowed.includes(b.dataset.command); });
             const note = document.getElementById('transition-note');
-            note.className = mode.cls; note.textContent = mode.text;
+            note.className = mode.cls;
+            note.textContent = mode.text + (endPressed ? ' END PROCESS sent: the session page opens when the session has ended.' : '');
             return mode;
         }
 
@@ -863,6 +870,7 @@
             if (mode.escape && !confirm(button.textContent + ' for devices that are not in one state?')) return;
             pressed = { until: Date.now() + PRESS_HOLD_MS, key: TargetStates().join('|') };
             redis_publish(cmd);
+            if (cmd === 'END') endPressed = true;
             UpdateTransitionButtons();
         }
 

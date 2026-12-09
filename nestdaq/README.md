@@ -80,7 +80,7 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     `--no-file` session), sets the side-output filter for the next RUN, and sets the run comment. APPLY LATEST applies the filter
     settings applied most recently from the page and LATEST fills in the comment set most recently (press SET to use it), also from
     an earlier session. The last three use the session page
-    (`../run-control/session-server.py`) under the same proxy and show "unknown" when it cannot be reached. `scripts/webctl-hook.py` runs around
+    (`../run-control/session-server.py`) under the same proxy and show "unknown" when it cannot be reached. After END PROCESS, once the session has ended, the page goes to the session page (`session/`) to start the next one. `scripts/webctl-hook.py` runs around
     RUN and STOP: after RUN it waits until every sampler has connected and then switches the root HBF on; before STOP it switches it off
     and holds STOP until the data path is empty: at least 1 s longer than the TimeFrameBuilder's buffer timeout (so that its last incomplete
     time frames are sent), and until every FileSink has logged two once-a-second rate lines with nothing received; at most 60 s, after which

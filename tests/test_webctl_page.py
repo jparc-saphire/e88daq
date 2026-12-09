@@ -32,5 +32,11 @@ class ControllerPage(unittest.TestCase):
             self.assertIn(f"'{kind}'", names, kind)
 
 
+    def test_end_process_goes_to_session_page_after_the_session_ended(self):
+        text = PAGE.read_text(encoding='utf-8')
+        self.assertIn("if (cmd === 'END') endPressed = true;", text)
+        self.assertIn("if (endPressed && j && !j.session_running) location.href = 'session/';", text)
+
+
 if __name__ == '__main__':
     unittest.main()
