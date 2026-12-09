@@ -38,3 +38,16 @@ listen: 127.0.0.1:PORT             # Prometheus metrics at /metrics
 #   boards: [board-a, board-b]  # explicit manifest names; root denotes timing_root
 #   period_seconds: 60
 #   reader_timeout_seconds: 2
+
+# Optional SEM (soft error mitigation) state of the base FPGA and the mezzanines, read inside the scaler cycle under
+# the same lock. Read only; a board that fails once (timeout, bus error, firmware version mismatch) is not accessed
+# again until <archive_dir>/sem-stopped/<board>.json is removed. List only slots whose mezzanine is known to have
+# booted: a mezzanine that does not answer blocks the RBCP of its board until a power cycle.
+# Expected versions are the 32-bit BCT version words (FW ID in bits 31:16, major.minor in 15:0); copy them from a
+# record of the installed firmware, never guess.
+# sem:
+#   boards: {board-a: [up, low], board-b: [up]}
+#   expected_base_version: 0x00000000
+#   expected_mezzanine_version: 0x00000000
+#   every_cycles: 15            # SEM read every 15 scaler cycles
+#   rbcp_timeout_seconds: 1.0   # per transaction, no retransmission

@@ -79,6 +79,25 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   tracks the last successful sample. Raw readings use separate daily `amaneq-board-*.jsonl` files.
   Board health appears on its own Grafana dashboard. UI labels Mezzanine up/down correspond to the stable
   internal slot identifiers `up`/`low`, respectively.
+- The optional `sem` configuration adds the SEM (single-event upset mitigation) state of the base FPGA and the
+  mezzanines, read by `monitor/sem_monitor.py` (pure Python, no vendor library) inside the scaler cycle, under the
+  same lock, every `every_cycles` cycles. Per FPGA it reads the SDS status byte (bit 4: SEM watchdog alarm, bit 5:
+  uncorrectable error, sticky) and the 16-bit correction count. The count is read byte by byte, so it is read twice
+  (three times when the two differ) and a value is taken only when two readings agree. Exported as
+  `e88_amaneq_sem_corrections_total{board,fpga}` (increases since the collector started, modulo 2^16),
+  `..._correction_count`, `..._alarm{alarm=watchdog|uncorrectable}`, `..._read_ok`, `..._sample_age_seconds` and
+  `..._board_stopped{board}`; raw readings go to daily `amaneq-sem-*.jsonl` files. A raised alarm is also printed
+  on standard error. Nothing is done to the board: an uncorrectable error needs a reconfiguration, which is an
+  operator decision.
+- The SEM reader is stricter than the scaler reader, because a mezzanine that does not answer a bus-bridge request
+  blocks the RBCP of the whole board until a power cycle. It checks every address against a fixed allow list before
+  sending (the bus-bridge write command cannot be built; the only writes are the base FPGA's bridge transmit and
+  execute registers), sends one byte per transaction, and never resends. Before the first SEM read it checks the
+  base and mezzanine firmware versions (BCT `0xE010`, 32 bits) against `expected_base_version` and
+  `expected_mezzanine_version`. A timeout, bus error, malformed reply or version mismatch stops the board: the
+  collector does not access it again, and writes `<archive_dir>/sem-stopped/<board>.json` with the reason and the
+  last packet, so that a restarted collector keeps away from it too. Remove that file after checking the board to
+  resume. The scaler reader is not affected by this stop.
 
 ## Board settings
 

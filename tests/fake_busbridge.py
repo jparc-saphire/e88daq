@@ -8,6 +8,12 @@ receive register, 0x10 writes one.
 
 The mezzanine model has the free-running scaler: 0x8020 number of words, 0x8030 status (bit 0: FIFO empty),
 reading 0x8010 latches the counters into the FIFO, 0x8100+k returns byte k of the first FIFO word and byte 3 removes it.
+For the SEM tests, both FPGAs also have the BCT version (base 0xE010 + (i << 16), mezzanine 0xE010 + i), the SDS
+status (0xC000) and the SEM correction count (base local 0x100, mezzanine 0xC0A0, 2 bytes). `carry_on_read` is a list
+of increments; each read of the low byte takes the next one and adds it to the count right after (a carry between
+the two byte reads). `silent` holds the modules
+whose bridge execute is not answered (a mezzanine that does not respond); `buserr` holds base addresses answered with
+a bus error. `log` lists every packet received as (command, address).
 """
 import socket
 import struct
@@ -22,6 +28,10 @@ class FakeMezzanine:
         self.fifo = []
         self.writes = []      # (address, byte): must stay empty for a read-only client
         self.latches = 0
+        self.version = 0x804c0209
+        self.status = 0
+        self.sem_count = 0
+        self.carry_on_read = []
 
     def read(self, address):
         if address == 0x8020:
@@ -40,6 +50,15 @@ class FakeMezzanine:
             if k == 3:
                 self.fifo.pop(0)
             return value
+        if 0xE010 <= address <= 0xE013:
+            return (self.version >> (8 * (address - 0xE010))) & 0xff
+        if address == 0xC000:
+            return self.status
+        if address in (0xC0A0, 0xC0A1):
+            value = (self.sem_count >> (8 * (address - 0xC0A0))) & 0xff
+            if address == 0xC0A0 and self.carry_on_read:
+                self.sem_count = (self.sem_count + self.carry_on_read.pop(0)) & 0xffff
+            return value
         return 0
 
 
@@ -54,6 +73,12 @@ class FakeBusBridgeBoard:
         self.rxd = {UPPER: 0, LOWER: 0}
         self.packets = 0
         self.drop = set()      # packet numbers (1-based) to leave unanswered, to make the client resend
+        self.version = 0xc480020a
+        self.status = 0
+        self.sem_count = 0
+        self.silent = set()
+        self.buserr = set()
+        self.log = []
         self.running = True
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
@@ -75,7 +100,10 @@ class FakeBusBridgeBoard:
                 continue
             self.packets += 1
             ver, cmd, pid, length, addr = struct.unpack('>BBBBI', packet[:8])
+            self.log.append((cmd, addr))
             module, local, byte = addr >> 28, (addr >> 16) & 0xfff, (addr >> 16) & 0xf
+            if module in self.silent and cmd == 0x80 and local == 0x100:
+                continue
             if module in self.mezzanines:
                 if cmd == 0x80 and local < 4:
                     self.txd[module][byte] = packet[8]
@@ -84,12 +112,22 @@ class FakeBusBridgeBoard:
             if self.packets in self.drop:
                 continue
             data = b''
+            flags = cmd | 0x08 | (0x01 if addr in self.buserr else 0)
             if cmd == 0xc0:
-                value = self.rxd.get(module, 0) if local == 0x010 else 0
+                value = self.rxd.get(module, 0) if module in self.mezzanines and local == 0x010 else self._base(module, local)
                 data = bytes([value]) + bytes(max(0, length - 1))
             elif cmd == 0x80:
                 data = packet[8:8 + length]
-            self.sock.sendto(struct.pack('>BBBBI', ver, cmd | 0x08, pid, length, addr) + data, peer)
+            self.sock.sendto(struct.pack('>BBBBI', ver, flags, pid, length, addr) + data, peer)
+
+    def _base(self, module, local):
+        if module == 0xE and 0x010 <= local <= 0x013:
+            return (self.version >> (8 * (local - 0x010))) & 0xff
+        if module == 0xC and local == 0x000:
+            return self.status
+        if module == 0xC and local in (0x100, 0x101):
+            return (self.sem_count >> (8 * (local - 0x100))) & 0xff
+        return 0
 
     def close(self):
         self.running = False

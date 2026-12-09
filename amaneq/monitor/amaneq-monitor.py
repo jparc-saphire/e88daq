@@ -24,6 +24,9 @@ a channel at 18 MHz wraps in about 240 s, so a longer interval may hide a wrap.
 No mezzanine settings or counters are written or reset. The reader uses base bus-bridge TX/execute writes to read
 the mezzanines. Board access is serialized with other tools through an exclusive lock on a file
 (`lock`): when the lock is held, the reading is skipped.
+
+With the optional `sem` settings, the SEM state of the base FPGAs and the mezzanines is read inside the same lock
+every `every_cycles` cycles (sem_monitor.py, read only, no retransmission).
 """
 import argparse
 import concurrent.futures
@@ -45,6 +48,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from parameter_map import ParameterMap
 from heartbeat_metrics import render_heartbeat
 from board_health import BoardHealth
+from sem_monitor import SemMonitor
 from board_lock import board_access_lock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -254,6 +258,7 @@ class Monitor:
         self.reader_sha256 = sha256_of(cfg['reader'])
         self.config_sha256 = sha256_of(cfg['_path']) if cfg.get('_path') else None
         self.board_health = BoardHealth(cfg, boards) if cfg.get('board_health') else None
+        self.sem = SemMonitor(cfg, boards) if cfg.get('sem') else None
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(boards)))
 
     def _count(self, result):
@@ -269,12 +274,16 @@ class Monitor:
                            for b, (ip, slots) in self.boards.items()}
                 readings = {b: f.result() for b, f in futures.items()}
                 elapsed = self.clock() - t0
+                sem = self.sem.read_all(self.pool) if self.sem and self.sem.due(index) else None
         except BlockingIOError:
             with self.lock:
                 self._count('lock_busy')
                 for m in self.state.values():
                     m.update({'ok': False, 'error': 'lock_busy'}, self.cfg['heartbeat_seconds'])
             return {'unix': time.time(), 'cycle': index, 'skipped': 'lock_busy'}
+        if sem:
+            sem['cycle'] = index
+            self.sem.archive(sem)
         results = {}
         with self.lock:
             for b, slots in readings.items():
@@ -287,13 +296,15 @@ class Monitor:
                 'reader_sha256': self.reader_sha256, 'config_sha256': self.config_sha256,
                 'manifest_sha256': self.manifest_sha256,
                 'mezzanines_sha256': self.mezzanines_sha256,
-                'parameter_mapping': self.parameter_map.info if self.parameter_map else None, 'boards': readings}
+                'parameter_mapping': self.parameter_map.info if self.parameter_map else None, 'boards': readings,
+                'sem': sem}
 
     def metrics(self):
         with self.lock:
             return (render(self.state, self.cfg, self.info, self.channel_labels)
                     + render_heartbeat(self.cfg.get('heartbeat_diagnostics'), self.boards, _metric)
-                    + (self.board_health.metrics(_metric) if self.board_health else 'e88_amaneq_board_enabled 0\n'))
+                    + (self.board_health.metrics(_metric) if self.board_health else 'e88_amaneq_board_enabled 0\n')
+                    + (self.sem.metrics(_metric) if self.sem else 'e88_amaneq_sem_enabled 0\n'))
 
     def archive(self, record):
         day = datetime.datetime.fromtimestamp(record['unix']).strftime('%Y%m%d')
