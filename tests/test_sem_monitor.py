@@ -210,6 +210,41 @@ class CollectorSemTest(unittest.TestCase):
                 self.assertEqual(monitor.cycle(2)['skipped'], 'lock_busy')
             self.assertEqual(len(board.log), sent)
 
+    def test_stopped_board_is_skipped_by_scaler_and_board_health(self):
+        spec = importlib.util.spec_from_file_location('amaneq_monitor', ROOT / 'amaneq' / 'monitor' / 'amaneq-monitor.py')
+        mon = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mon)
+        board = FakeBusBridgeBoard()
+        self.addCleanup(board.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = pathlib.Path(tmp) / 'calls'
+            reader = pathlib.Path(tmp) / 'reader'
+            reader.write_text(f'#!/bin/sh\necho "$1 $2" >> {calls}\nexit 0\n')
+            reader.chmod(0o755)
+            manifest = pathlib.Path(tmp) / 'manifest'
+            manifest.write_text('data_sources:\n  a: {endpoint: 127.0.0.1}\n')
+            cfg = {'reader': str(reader), 'lock': str(pathlib.Path(tmp) / 'lock'), 'archive_dir': tmp,
+                   'manifest': str(manifest), 'mezzanines': str(reader), 'rbcp_port': board.port,
+                   'reader_timeout_seconds': 2, 'period_seconds': 4, 'heartbeat_seconds': 2 ** 16 / 125e6,
+                   'max_interval_seconds': 100,
+                   'board_health': {'boards': ['a'], 'reader': str(reader)},
+                   'sem': {'boards': {'a': ['up']}, 'expected_base_version': 0xc480020a,
+                           'expected_mezzanine_version': 0x804c0209}}
+            monitor = mon.Monitor(cfg, {'a': ('127.0.0.1', ['up'])})
+            monitor.sem.log = io.StringIO()
+            monitor.cycle(0)
+            self.assertEqual(calls.read_text().count('127.0.0.1 up'), 1)
+            board.silent.add(UPPER)
+            self.assertEqual(monitor.cycle(1)['sem']['boards']['a']['up']['error'], 'stopped:BRIDGE_EXEC_TIMEOUT')
+            self.assertEqual(calls.read_text().count('127.0.0.1 up'), 2)        # the scaler ran before the SEM read
+            sent = len(board.log)
+            record = monitor.cycle(2)
+            self.assertEqual(record['boards']['a']['up']['error'], 'board_stopped')
+            self.assertEqual(calls.read_text().count('127.0.0.1 up'), 2)        # the scaler reader was not started
+            self.assertEqual(monitor.board_health.cycle()['boards']['a']['base']['error'], 'board_stopped')
+            self.assertNotIn('base', calls.read_text())                         # nor the board-health reader
+            self.assertEqual(len(board.log), sent)
+
 
 if __name__ == '__main__':
     unittest.main()

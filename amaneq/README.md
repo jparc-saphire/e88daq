@@ -97,7 +97,8 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   `expected_mezzanine_version` (one value or a list of accepted values). A timeout, bus error, malformed reply or version mismatch stops the board: the
   collector does not access it again, and writes `<archive_dir>/sem-stopped/<board>.json` with the reason and the
   last packet, so that a restarted collector keeps away from it too. Remove that file after checking the board to
-  resume. The scaler reader is not affected by this stop.
+  resume, then restart the collector. While a board is stopped, the scaler and board-health readers skip it too
+  (`board_stopped`).
 
 ## Board settings
 

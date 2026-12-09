@@ -35,6 +35,7 @@ class BoardHealth:
         self.rows = {(board, fpga): {'ok': False, 'error': 'not_sampled'}
                      for board, (_, fpgas) in self.boards.items() for fpga in fpgas}
         self.last_success = {}
+        self.skip = set   # callable returning board names that must not be accessed (set by the collector)
 
     def read(self, endpoint, fpgas):
         command = [self.reader, endpoint, ','.join(fpgas)]
@@ -73,9 +74,13 @@ class BoardHealth:
         try:
             with board_access_lock(self.cfg['lock']):
                 start = time.monotonic()
+                skipped = self.skip()
                 with concurrent.futures.ThreadPoolExecutor(max_workers=len(self.boards)) as pool:
-                    jobs = {name: pool.submit(self.read, endpoint, fpgas) for name, (endpoint, fpgas) in self.boards.items()}
+                    jobs = {name: pool.submit(self.read, endpoint, fpgas) for name, (endpoint, fpgas) in self.boards.items()
+                            if name not in skipped}
                     readings = {name: job.result() for name, job in jobs.items()}
+                for name in skipped & set(self.boards):
+                    readings[name] = {fpga: {'ok': False, 'error': 'board_stopped'} for fpga in self.boards[name][1]}
                 elapsed = time.monotonic() - start
             result = 'read'
         except BlockingIOError:

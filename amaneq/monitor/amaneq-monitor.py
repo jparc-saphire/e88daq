@@ -26,7 +26,8 @@ the mezzanines. Board access is serialized with other tools through an exclusive
 (`lock`): when the lock is held, the reading is skipped.
 
 With the optional `sem` settings, the SEM state of the base FPGAs and the mezzanines is read inside the same lock
-every `every_cycles` cycles (sem_monitor.py, read only, no retransmission).
+every `every_cycles` cycles (sem_monitor.py, read only, no retransmission). A board at which the SEM reader stopped is
+not accessed by any reader of the collector until its stop file is removed and the collector restarted.
 """
 import argparse
 import concurrent.futures
@@ -259,6 +260,8 @@ class Monitor:
         self.config_sha256 = sha256_of(cfg['_path']) if cfg.get('_path') else None
         self.board_health = BoardHealth(cfg, boards) if cfg.get('board_health') else None
         self.sem = SemMonitor(cfg, boards) if cfg.get('sem') else None
+        if self.sem and self.board_health:
+            self.board_health.skip = self.sem.stopped_boards
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(boards)))
 
     def _count(self, result):
@@ -269,10 +272,13 @@ class Monitor:
         try:
             with board_access_lock(self.cfg['lock']):
                 t0 = self.clock()
+                stopped = self.sem.stopped_boards() if self.sem else set()
                 futures = {b: self.pool.submit(read_board, self.cfg['reader'], ip, slots, self.cfg['reader_timeout_seconds'],
                                                self.cfg.get('rbcp_port'))
-                           for b, (ip, slots) in self.boards.items()}
+                           for b, (ip, slots) in self.boards.items() if b not in stopped}
                 readings = {b: f.result() for b, f in futures.items()}
+                for b in stopped & set(self.boards):
+                    readings[b] = {s: {'slot': s, 'ok': False, 'error': 'board_stopped'} for s in self.boards[b][1]}
                 elapsed = self.clock() - t0
                 sem = self.sem.read_all(self.pool) if self.sem and self.sem.due(index) else None
         except BlockingIOError:

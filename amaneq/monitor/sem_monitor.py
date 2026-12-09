@@ -18,8 +18,8 @@ until a power cycle, and the bridge serves one client at a time):
   - The only bus-bridge command that can be built is the read (0x20). Nothing is written to a mezzanine. The writes
     that are sent go to the bridge registers of the base FPGA (transmit word, execute) and change no setting.
   - No retransmission. A timeout, a bus error or a malformed reply stops the board: it is not accessed again by this
-    process, and a stop file is left in the archive directory so that a restarted monitor does not access it either.
-    Remove the file after checking the board to resume.
+    collector (SEM, scaler and board-health reads alike), and a stop file is left in the archive directory so that a
+    restarted collector does not access it either. Remove the file after checking the board and restart to resume.
   - The board and mezzanine firmware identities are checked against configured values before the SEM is read.
   - The caller holds the board-access lock that the scaler reader and the control tools share.
 """
@@ -236,12 +236,18 @@ class SemMonitor:
     def due(self, index):
         return index % self.every == 0
 
+    def stopped_boards(self):
+        """Boards that no reader of the collector may access (the scaler and board health skip them too)."""
+        with self.lock:
+            return set(self.stopped)
+
     def _stop(self, name, stop, rbcp):
         record = {'unix': time.time(), 'board': name, 'ip': stop.ip, 'reason': stop.reason, 'detail': stop.detail,
                   'last_sent': rbcp.last if rbcp else None}
         self.stop_dir.mkdir(parents=True, exist_ok=True)
         (self.stop_dir / f'{name}.json').write_text(json.dumps(record) + '\n')
-        self.stopped[name] = record
+        with self.lock:
+            self.stopped[name] = record
         print(f'#E: sem: {name} stopped: {stop.reason} {stop.detail}; the board is not accessed again. '
               f'Check it, then remove {self.stop_dir / (name + ".json")}', file=self.log, flush=True)
         return record
@@ -294,8 +300,10 @@ class SemMonitor:
         else:
             readings = {name: self.read_board(name) for name in self.targets}
         self._update(readings)
+        with self.lock:
+            stopped = dict(self.stopped)
         return {'unix': time.time(), 'seconds': round(time.monotonic() - start, 4), 'boards': readings,
-                'stopped': dict(self.stopped)}
+                'stopped': stopped}
 
     def _update(self, readings):
         with self.lock:
