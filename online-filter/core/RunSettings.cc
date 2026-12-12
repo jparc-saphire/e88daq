@@ -25,8 +25,8 @@ bool ReadRunSettings(const std::string& path, RunSettings& settings, std::string
       return false;
     }
     if (key == "kind") {
-      if (value != "sc" && value != "prescale" && value != "trigger" && value != "sc-mrpc" && value != "sc-mrpc-pairs" && value != "scmrpc" && value != "scmrpcslim" && value != "off") {
-        error = where + "kind must be sc, sc-mrpc, sc-mrpc-pairs, prescale, trigger or off";
+      if (value != "sc" && value != "prescale" && value != "trigger" && value != "sc-mrpc" && value != "sc-mrpc-pairs" && value != "e16-sc" && value != "scmrpc" && value != "scmrpcslim" && value != "off") {
+        error = where + "kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, prescale, trigger or off";
         return false;
       }
       out.kind = value == "scmrpc" ? "sc-mrpc" : value == "scmrpcslim" ? "sc-mrpc-pairs" : value;  // the first names

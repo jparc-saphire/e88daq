@@ -7,6 +7,8 @@
 //             no up/down pair are removed (the prescaled time frames are kept whole)
 //   trigger   E88 trigger filter with the unbiased prescale: keeps the time frames with a leading edge of the trigger
 //             (TRIG module 0, layer 0: Trigger PS OR A or B), and the prescaled ones
+//   e16-sc    E16 trigger and SC coincidence with the unbiased prescale: keeps the time frames with an SC pair whose time
+//             minus the time of an E16 trigger accept edge (TRIG module 0, layer 3) is inside the E16-SC window, and the prescaled ones
 //   prescale  plain prescale: keeps one time frame out of N by position; no parameters, the content is not read
 // It writes the marks of the kept time frames and the summary. The caller writes or sends what Output() returns for a kept time
 // frame: the time frame itself, except for sc-mrpc-pairs.
@@ -19,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "E16ScFilter.hh"
 #include "Params.hh"
 #include "Prescale.hh"
 #include "ScMrpcFilter.hh"
@@ -28,19 +31,20 @@
 
 namespace e88filter {
 
-enum class FilterKind { kSc, kPrescale, kTrigger, kScMrpc, kScMrpcPairs };
+enum class FilterKind { kSc, kPrescale, kTrigger, kScMrpc, kScMrpcPairs, kE16Sc };
 inline const char* KindName(FilterKind k) {
-  return k == FilterKind::kSc ? "sc_pair" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kScMrpc ? "sc_mrpc" : k == FilterKind::kScMrpcPairs ? "sc_mrpc_pairs" : "prescale";
+  return k == FilterKind::kSc ? "sc_pair" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kE16Sc ? "e16_sc" : k == FilterKind::kScMrpc ? "sc_mrpc" : k == FilterKind::kScMrpcPairs ? "sc_mrpc_pairs" : "prescale";
 }
 // The word of the options and of the run settings (the names ParseKind takes, the current ones).
 inline const char* KindToken(FilterKind k) {
-  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "prescale";
+  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kE16Sc ? "e16-sc" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "prescale";
 }
-// "sc", "sc-mrpc", "sc-mrpc-pairs", "prescale" or "trigger"; false for anything else.
+// "sc", "sc-mrpc", "sc-mrpc-pairs", "e16-sc", "prescale" or "trigger"; false for anything else.
 inline bool ParseKind(const std::string& s, FilterKind& k) {
   if (s == "sc") k = FilterKind::kSc;
   else if (s == "prescale") k = FilterKind::kPrescale;
   else if (s == "trigger") k = FilterKind::kTrigger;
+  else if (s == "e16-sc") k = FilterKind::kE16Sc;
   else if (s == "sc-mrpc" || s == "scmrpc") k = FilterKind::kScMrpc;  // "scmrpc": the first name of the kind
   else if (s == "sc-mrpc-pairs" || s == "scmrpcslim") k = FilterKind::kScMrpcPairs;
   else return false;
@@ -48,16 +52,18 @@ inline bool ParseKind(const std::string& s, FilterKind& k) {
 }
 // Suffix of the output names: run<NNNNNN>_<suffix>.dat
 inline const char* KindSuffix(FilterKind k) {
-  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trig" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "ps";
+  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trig" : k == FilterKind::kE16Sc ? "e16-sc" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "ps";
 }
 
 struct ScFilterOptions {
   FilterKind kind = FilterKind::kSc;
-  ParamOptions param;         // sc, sc-mrpc and trigger
+  ParamOptions param;         // sc, sc-mrpc, e16-sc and trigger
   double windowNs = -1;        // <= 0: sc_pair_window of the settings
   double mrpcWindowNs = -1;    // sc-mrpc: <= 0: mrpc_pair_window of the settings
   bool haveScMrpcWindow = false;  // sc-mrpc: false: e88sw_mrpc of the settings
   double scMrpcLoNs = 0, scMrpcHiNs = 0;  // sc-mrpc: t(MRPC pair) - t(SC pair) in [lo, hi]
+  bool haveE16ScWindow = false;  // e16-sc: false: e16_sc of the settings
+  double e16ScLoNs = 0, e16ScHiNs = 0;  // e16-sc: t(SC pair) - t(E16 trigger accept) in [lo, hi]
   double tdcLsbNs = -1;        // <= 0: tdc_lsb_ns of the settings
   std::vector<int> modules;    // SC modules; empty: every SC plane with two sides
   std::vector<int> triggerSegments;  // trigger: segments of TRIG module 0, layer 0; empty: every mapped segment
@@ -72,6 +78,7 @@ struct ScFilterCounts {
   std::uint64_t prunedFrames = 0;  // sc-mrpc-pairs: time frames written without the unpaired hits
   ScMrpcPruneResult pruned;      // sc-mrpc-pairs: hits of those time frames, summed
   std::uint64_t triggerPass = 0, triggerEdges = 0;  // trigger kind: time frames with an edge, edges seen
+  std::uint64_t e16ScPass = 0, e16Accepts = 0, e16ScCoincidences = 0;  // e16-sc kind: time frames kept, accept edges, coincident accepts
   std::map<int, std::uint64_t> passByFirstModule;
 };
 
@@ -99,6 +106,7 @@ class ScFilterRun {
   bool BeginSc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   bool BeginScMrpc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   bool BeginTrigger(const ScFilterOptions& options, std::uint64_t run, std::string& error);
+  bool BeginE16Sc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   ScFilterOptions fOptions;
   Parameters fParams;
   ScPairConfig fConfig;
@@ -107,6 +115,8 @@ class ScFilterRun {
   ScMrpcConfig fScMrpcConfig;
   TriggerFilter fTrigger;
   TriggerConfig fTriggerConfig;
+  E16ScFilter fE16Sc;
+  E16ScConfig fE16ScConfig;
   Prescale fPrescale;
   ScFilterCounts fCounts;
   std::uint64_t fRun = 0;

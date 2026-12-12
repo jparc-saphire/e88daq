@@ -25,7 +25,7 @@ add_library(e88filter_format STATIC
 target_include_directories(e88filter_format PUBLIC ${E88_ONLINE_ANALYZER_DIR}/core ${E88_ONLINE_ANALYZER_DIR}/experiments)
 target_include_directories(e88filter_format SYSTEM PUBLIC ${NESTDAQ_USER_IMPL_DIR})
 
-add_library(e88filter_core STATIC core/ScPairFilter.cc core/ScMrpcFilter.cc core/TriggerFilter.cc core/Params.cc core/ScFilterRun.cc core/RunSettings.cc)
+add_library(e88filter_core STATIC core/ScPairFilter.cc core/ScMrpcFilter.cc core/E16ScFilter.cc core/TriggerFilter.cc core/Params.cc core/ScFilterRun.cc core/RunSettings.cc)
 target_include_directories(e88filter_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 target_link_libraries(e88filter_core PUBLIC e88filter_format)
 target_compile_options(e88filter_core PRIVATE ${WARN})
@@ -45,6 +45,11 @@ install(TARGETS e88-prescale-filter RUNTIME DESTINATION bin)
 add_executable(e88-sc-mrpc-scan apps/e88-sc-mrpc-scan.cc)
 target_link_libraries(e88-sc-mrpc-scan PRIVATE e88filter_core)
 target_compile_options(e88-sc-mrpc-scan PRIVATE ${WARN})
+
+# Analysis helper: t(SC pair) - t(E16 trigger accept) in a FileSink file, for the window of the e16-sc filter (not installed).
+add_executable(e88-e16-sc-scan apps/e88-e16-sc-scan.cc)
+target_link_libraries(e88-e16-sc-scan PRIVATE e88filter_core)
+target_compile_options(e88-e16-sc-scan PRIVATE ${WARN})
 
 # FairMQ device (built when FairMQ is found, e.g. with CMAKE_PREFIX_PATH=<nestdaq prefix>).
 set(E88_FILTER_BUILD_DEVICES "AUTO" CACHE STRING "Build the FairMQ device: AUTO, ON or OFF")
@@ -105,3 +110,8 @@ target_include_directories(test_wotot_words PRIVATE ${E88_ONLINE_ANALYZER_DIR}/t
 target_link_libraries(test_wotot_words PRIVATE e88filter_core)
 target_compile_options(test_wotot_words PRIVATE ${WARN})
 add_test(NAME test_wotot_words COMMAND test_wotot_words WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+add_executable(test_e16sc_filter test/test_e16sc_filter.cc)
+target_include_directories(test_e16sc_filter PRIVATE ${E88_ONLINE_ANALYZER_DIR}/test)
+target_link_libraries(test_e16sc_filter PRIVATE e88filter_core)
+target_compile_options(test_e16sc_filter PRIVATE ${WARN})
+add_test(NAME test_e16sc_filter COMMAND test_e16sc_filter WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

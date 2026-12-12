@@ -1,4 +1,4 @@
-// File version of the filters: the SC coincidence filter (--kind sc, default of e88-sc-filter), the SC and MRPC coincidence filter (--kind sc-mrpc), the trigger filter (--kind trigger) and the plain
+// File version of the filters: the SC coincidence filter (--kind sc, default of e88-sc-filter), the SC and MRPC coincidence filter (--kind sc-mrpc), the E16 trigger and SC coincidence filter (--kind e16-sc), the trigger filter (--kind trigger) and the plain
 // prescale (--kind prescale, default of e88-prescale-filter, built from this file).
 //
 // SC coincidence filter:
@@ -34,7 +34,9 @@ namespace {
 void Usage() {
   std::cerr <<
       "usage: " E88_FILTER_NAME " --input RUN.dat --output OUT.dat --prescale N [options]\n"
-      "  --kind sc|sc-mrpc|sc-mrpc-pairs|trigger|prescale\n"
+      "  --kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|trigger|prescale\n"
+      "                          e16-sc: an SC pair (SC-OR) whose time minus the time of an E16 trigger accept edge (TRIG\n"
+      "                          module 0, layer 3) is within the E16-SC window, and prescale\n"
       "                          sc-mrpc-pairs: as sc-mrpc, and in the time frames kept for the coincidence the SC and MRPC hits that\n"
       "                          formed no up/down pair are removed (prescaled time frames are kept whole)\n"
       "                          sc-mrpc: an SC pair and an MRPC pair (up and down of a counter) whose mean times are within the\n"
@@ -56,6 +58,7 @@ void Usage() {
       "  --tdc-lsb-ns X          HR-TDC LSB (default: tdc_lsb_ns of the settings)\n"
       "  --mrpc-window NS        sc-mrpc: max |t(up) - t(down)| of an MRPC pair [ns] (default: mrpc_pair_window of the settings)\n"
       "  --sc-mrpc-window LO,HI  sc-mrpc: t(MRPC pair) - t(SC pair) in [LO, HI] ns (default: e88sw_mrpc of the settings)\n"
+      "  --e16-sc-window LO,HI   e16-sc: t(SC pair) - t(E16 trigger accept) in [LO, HI] ns (default: e16_sc of the settings)\n"
       "  --trigger-segments LIST segments of the TRIG plane (module 0, layer 0) for --kind trigger, e.g. 0,1 (default: every mapped segment)\n"
       "  --sc-modules LIST       SC modules to use, e.g. 0,1 (default: every SC plane with two sides)\n"
       "  --marks FILE            marks of the kept time frames (default: OUTPUT.marks.tsv)\n"
@@ -93,7 +96,7 @@ int main(int argc, char** argv) {
     };
     if (a == "--kind") {
       if (!e88filter::ParseKind(value(), options.kind)) {
-        std::cerr << E88_FILTER_NAME ": --kind must be sc, sc-mrpc, sc-mrpc-pairs, trigger or prescale\n";
+        std::cerr << E88_FILTER_NAME ": --kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, trigger or prescale\n";
         return 2;
       }
     }
@@ -121,6 +124,14 @@ int main(int argc, char** argv) {
       options.scMrpcLoNs = std::stod(v.substr(0, comma));
       options.scMrpcHiNs = std::stod(v.substr(comma + 1));
       options.haveScMrpcWindow = true;
+    }
+    else if (a == "--e16-sc-window") {
+      const std::string v = value();
+      const auto comma = v.find(',');
+      if (comma == std::string::npos) { std::cerr << E88_FILTER_NAME ": --e16-sc-window needs LO,HI\n"; return 2; }
+      options.e16ScLoNs = std::stod(v.substr(0, comma));
+      options.e16ScHiNs = std::stod(v.substr(comma + 1));
+      options.haveE16ScWindow = true;
     }
     else if (a == "--trigger-segments") {
       std::stringstream ss(value());

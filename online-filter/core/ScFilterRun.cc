@@ -35,9 +35,11 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
   fConfig = ScPairConfig{};
   fTriggerConfig = TriggerConfig{};
   fScMrpcConfig = ScMrpcConfig{};
+  fE16ScConfig = E16ScConfig{};
   if (options.kind == FilterKind::kSc && !BeginSc(options, run, error)) return false;
   if ((options.kind == FilterKind::kScMrpc || options.kind == FilterKind::kScMrpcPairs) && !BeginScMrpc(options, run, error)) return false;
   if (options.kind == FilterKind::kTrigger && !BeginTrigger(options, run, error)) return false;
+  if (options.kind == FilterKind::kE16Sc && !BeginE16Sc(options, run, error)) return false;
   struct stat st;
   if (::stat(marksPath.c_str(), &st) == 0) {
     error = marksPath + " exists; outputs are never overwritten";
@@ -48,7 +50,7 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
     error = "cannot create " + marksPath;
     return false;
   }
-  fMarks << "# input_index\ttime_frame_id\toutput_index\treasons\tsc_counters\tfirst_module\tfirst_segment\ttrigger_edges\tmrpc_pairs\tsc_mrpc_coincidences\n";
+  fMarks << "# input_index\ttime_frame_id\toutput_index\treasons\tsc_counters\tfirst_module\tfirst_segment\ttrigger_edges\tmrpc_pairs\tsc_mrpc_coincidences\te16_accepts\te16_sc_coincidences\n";
   return true;
 }
 
@@ -97,6 +99,29 @@ bool ScFilterRun::BeginTrigger(const ScFilterOptions& options, std::uint64_t run
   return fTrigger.Configure(fParams.detectors, fParams.channels, fTriggerConfig, error);
 }
 
+bool ScFilterRun::BeginE16Sc(const ScFilterOptions& options, std::uint64_t run, std::string& error) {
+  if (!LoadParameters(options.param, run, fParams, error)) return false;
+  const auto& st = fParams.settings;
+  fE16ScConfig.scPairNs = options.windowNs > 0 ? options.windowNs : st.Number("sc_pair_window", 0, -1);
+  fE16ScConfig.tdcLsbNs = options.tdcLsbNs > 0 ? options.tdcLsbNs : st.Number("tdc_lsb_ns", 0, -1);
+  fE16ScConfig.b2ttDataType = static_cast<int>(st.Integer("b2tt_data_type", 0, -1));
+  if (options.haveE16ScWindow) {
+    fE16ScConfig.coincidenceLoNs = options.e16ScLoNs;
+    fE16ScConfig.coincidenceHiNs = options.e16ScHiNs;
+  } else if (st.Has("e16_sc")) {
+    fE16ScConfig.coincidenceLoNs = st.Number("e16_sc", 0, 0);
+    fE16ScConfig.coincidenceHiNs = st.Number("e16_sc", 1, 0);
+  } else {
+    error = "no E16-SC coincidence window: give --e16-sc-window LO,HI or e16_sc in the settings";
+    return false;
+  }
+  if (!fE16Sc.Configure(fParams.detectors, fParams.channels, fE16ScConfig, error)) {
+    error += " (windows and LSB come from the options or from sc_pair_window, e16_sc and tdc_lsb_ns of the settings)";
+    return false;
+  }
+  return true;
+}
+
 bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   const std::uint64_t index = fCounts.received++;
   fCounts.bytesIn += size;
@@ -105,6 +130,7 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   ScPairResult r;
   TriggerResult t;
   ScMrpcResult m;
+  E16ScResult e;
   std::uint32_t tfId = 0;
   if (size >= sizeof(::TimeFrame::Header)) tfId = reinterpret_cast<const ::TimeFrame::Header*>(data)->timeFrameId;
   if (fOptions.kind == FilterKind::kPrescale) {
@@ -132,6 +158,22 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
           fCounts.pruned.trailingKept += pr.trailingKept;
           fCounts.pruned.trailingDropped += pr.trailingDropped;
         }
+      }
+    }
+  } else if (fOptions.kind == FilterKind::kE16Sc) {
+    if (!nda::format::ParseTimeFrame(data, size, fView, fLastError)) {
+      ++fCounts.malformed;
+      reasons = "malformed";  // never drop what cannot be judged
+    } else {
+      e = fE16Sc.Judge(fView);
+      fCounts.scLeading += e.leading;
+      fCounts.scPairsSeen += e.scPairs;
+      fCounts.e16Accepts += e.accepts;
+      fCounts.e16ScCoincidences += e.coincidences;
+      r.counters = e.scPairs;  // the marks column sc_counters holds the SC pairs for this kind
+      if (e.pass) {
+        ++fCounts.e16ScPass;
+        reasons = "e16-sc";
       }
     }
   } else if (fOptions.kind == FilterKind::kTrigger) {
@@ -165,7 +207,7 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   }
   if (reasons.empty()) return false;
   fMarks << index << '\t' << tfId << '\t' << fCounts.kept << '\t' << reasons << '\t' << r.counters << '\t' << r.module
-         << '\t' << r.segment << '\t' << t.edges << '\t' << m.mrpcPairs << '\t' << m.coincidences << '\n';
+         << '\t' << r.segment << '\t' << t.edges << '\t' << m.mrpcPairs << '\t' << m.coincidences << '\t' << e.accepts << '\t' << e.coincidences << '\n';
   ++fCounts.kept;
   fCounts.bytesOut += fUsePruned ? fPruned.size() : size;
   return true;
@@ -195,6 +237,13 @@ std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::strin
     js << ",\n  \"pruned_frames\": " << c.prunedFrames << ",\n  \"pruned_leading_kept\": " << c.pruned.leadingKept
        << ",\n  \"pruned_leading_dropped\": " << c.pruned.leadingDropped << ",\n  \"pruned_trailing_kept\": "
        << c.pruned.trailingKept << ",\n  \"pruned_trailing_dropped\": " << c.pruned.trailingDropped;
+  if (fOptions.kind == FilterKind::kE16Sc)
+    js << ",\n  \"sc_pair_window_ns\": " << fE16ScConfig.scPairNs << ",\n  \"e16_sc_window_ns\": [" << fE16ScConfig.coincidenceLoNs
+       << ", " << fE16ScConfig.coincidenceHiNs << "],\n  \"tdc_lsb_ns\": " << fE16ScConfig.tdcLsbNs << ",\n  \"b2tt_data_type\": "
+       << fE16ScConfig.b2ttDataType << ",\n  \"accept_plane\": " << JsonString(fE16ScConfig.acceptDetector + " " + std::to_string(fE16ScConfig.acceptModule) + " " + std::to_string(fE16ScConfig.acceptLayer))
+       << ",\n  \"accept_channels\": " << fE16Sc.AcceptChannels() << ",\n  \"sc_counters\": " << fE16Sc.ScCounters()
+       << ",\n  \"sc_channels\": " << fE16Sc.ScChannels() << ",\n  \"e16_sc_pass\": " << c.e16ScPass
+       << ",\n  \"e16_accepts\": " << c.e16Accepts << ",\n  \"e16_sc_coincidences\": " << c.e16ScCoincidences;
   if (fOptions.kind == FilterKind::kTrigger) {
     js << ",\n  \"trigger_channels\": " << fTrigger.ChannelsUsed() << ",\n  \"trigger_segments\": [";
     for (std::size_t i = 0; i < fTriggerConfig.segments.size(); ++i) js << (i ? ", " : "") << fTriggerConfig.segments[i];

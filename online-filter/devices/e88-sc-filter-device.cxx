@@ -44,6 +44,7 @@ struct OptionKey {
   static constexpr const char* TriggerSegments = "trigger-segments";
   static constexpr const char* MrpcWindow = "mrpc-window";
   static constexpr const char* ScMrpcWindow = "sc-mrpc-window";
+  static constexpr const char* E16ScWindow = "e16-sc-window";
   static constexpr const char* Param = "e88-param";
   static constexpr const char* DetectorDef = "e88-detector-def";
   static constexpr const char* ChannelMap = "e88-channel-map";
@@ -68,7 +69,7 @@ class ScFilterDevice : public fair::mq::Device {
     if (fMarksDir.empty()) throw std::runtime_error("--marks-dir is required");
     fOptions = e88filter::ScFilterOptions{};
     if (!e88filter::ParseKind(fConfig->GetProperty<std::string>(OptionKey::Kind), fOptions.kind))
-      throw std::runtime_error("--kind must be sc, sc-mrpc, sc-mrpc-pairs, trigger or prescale");
+      throw std::runtime_error("--kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, trigger or prescale");
     fOptions.prescale = std::stoull(fConfig->GetProperty<std::string>(OptionKey::Prescale));
     fOptions.prescaleOffset = std::stoull(fConfig->GetProperty<std::string>(OptionKey::PrescaleOffset));
     if (fOptions.prescale == 0) throw std::runtime_error("--prescale N (N >= 1) is required: an unbiased prescale is always mixed in");
@@ -86,6 +87,16 @@ class ScFilterDevice : public fair::mq::Device {
         fOptions.scMrpcLoNs = std::stod(v.substr(0, comma));
         fOptions.scMrpcHiNs = std::stod(v.substr(comma + 1));
         fOptions.haveScMrpcWindow = true;
+      }
+    }
+    {
+      const std::string v = fConfig->GetProperty<std::string>(OptionKey::E16ScWindow);
+      if (!v.empty()) {
+        const auto comma = v.find(',');
+        if (comma == std::string::npos) throw std::runtime_error("--e16-sc-window needs LO,HI");
+        fOptions.e16ScLoNs = std::stod(v.substr(0, comma));
+        fOptions.e16ScHiNs = std::stod(v.substr(comma + 1));
+        fOptions.haveE16ScWindow = true;
       }
     }
     std::stringstream ts(fConfig->GetProperty<std::string>(OptionKey::TriggerSegments));
@@ -237,6 +248,8 @@ void addCustomOptions(bpo::options_description& options) {
      "sc-mrpc: max |t(up) - t(down)| of an MRPC pair [ns] (default: mrpc_pair_window of the settings)")
     (OptionKey::ScMrpcWindow, bpo::value<std::string>()->default_value(""),
      "sc-mrpc: t(MRPC pair) - t(SC pair) in [LO,HI] ns (default: e88sw_mrpc of the settings)")
+    (OptionKey::E16ScWindow, bpo::value<std::string>()->default_value(""),
+     "e16-sc: t(SC pair) - t(E16 trigger accept) in [LO,HI] ns (default: e16_sc of the settings)")
     (OptionKey::TriggerSegments, bpo::value<std::string>()->default_value(""),
      "Comma-separated segments of the TRIG plane for --kind trigger (default: every mapped segment)")
     (OptionKey::Param, bpo::value<std::string>()->default_value(""), "E88 parameter index (param_index v1)")
@@ -246,7 +259,7 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::AllowUnassigned, bpo::value<bool>()->default_value(false)->implicit_value(true),
      "Skip E88 channel-map rows with '-' in fem_ip and ch instead of failing")
     (OptionKey::RunSettingsFile, bpo::value<std::string>()->default_value(""),
-     "File read at every RUN with 'kind sc|prescale|off' and 'prescale N' lines (empty: the start options for every run)")
+     "File read at every RUN with 'kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|trigger|prescale|off' and 'prescale N' lines (empty: the start options for every run)")
     (OptionKey::Suffix, bpo::value<std::string>()->default_value(""),
      "Suffix of run<NNNNNN>_<suffix>.marks.tsv and .summary.json (default: sc or ps from --kind)");
 }

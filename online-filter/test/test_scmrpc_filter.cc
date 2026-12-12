@@ -203,7 +203,7 @@ int main() {
     while (std::getline(marks, line)) {
       if (line.find("\tsc-mrpc") != std::string::npos) {
         ++scmLines;
-        CHECK(line.size() > 4 && line.substr(line.size() - 4) == "\t1\t1");  // one MRPC pair, one coincidence
+        CHECK(line.size() > 8 && line.substr(line.size() - 8) == "\t1\t1\t0\t0");  // one MRPC pair, one coincidence; no E16 columns
       }
       if (line.find("prescale") != std::string::npos) ++psLines;
     }

@@ -118,6 +118,45 @@ build/online-filter/bin/e88-sc-filter --kind trigger --input run000123.dat --out
   (with `prescale` when the TF was also prescaled). The summary adds `trigger_channels`, `trigger_segments`, `trigger_pass` and
   `trigger_leading_edges`.
 
+## E16 trigger and SC coincidence filter (`e88-sc-filter --kind e16-sc`)
+
+A TF is kept when an SC pair (the two sides of one SC counter within the pair window, as for the SC filter; any counter of SC1
+or SC2) and a leading edge of the E16 trigger accept are in it with `t(SC pair) - t(accept)` inside the E16-SC window. The accept
+is the plane `TRIG` of module 0 and layer 3 of the detector definition (in the 2026Nov parameters, the accept cabled
+to the HR-TDC next to the MR clock). The E16 trigger decision comes after the particle, so the window is at negative values (about
+-1.9 us). All front-end modules of the TF are read; payload words of B2TT records are not read as TDC words. The unbiased prescale
+is mixed in as for the other filters.
+
+```bash
+build/online-filter/bin/e88-sc-filter --kind e16-sc --input run000123.dat --output run000123_e16-sc.dat \
+    --prescale 100 --param <e88param>/2026nov/index.txt --e16-sc-window=-2100,-1700
+```
+
+- `--e16-sc-window LO,HI` gives the window [ns]; without it the filter takes `e16_sc LO HI` of the settings, and without both it
+  does not start. Set the window from the peak of `e88-e16-sc-scan` (below).
+- `--window NS` and `--tdc-lsb-ns` as for the SC filter (default `sc_pair_window` and `tdc_lsb_ns` of the settings).
+- When the parameters of the run have no accept plane or no mapped accept channel, the filter does not start: the error says so.
+- A coincidence whose SC pair and accept fall in two TFs is not seen (about the window position over the frame length, 0.4% for 2 us).
+- The marks have two more columns, `e16_accepts` and `e16_sc_coincidences` (accepts with an SC pair in the window); the reason is
+  `e16-sc`, and the column `sc_counters` holds the SC pairs of the TF. The summary adds `e16_sc_window_ns`, `accept_plane`,
+  `accept_channels`, `sc_counters`, `sc_channels`, `e16_sc_pass`, `e16_accepts` and `e16_sc_coincidences`. Output suffix `_e16-sc`.
+
+## E16 accept-SC time distribution (`e88-e16-sc-scan`)
+
+An analysis helper, built with the other tools but not installed. It reads a FileSink file, forms the SC pairs and finds the accept
+edges as the `e16-sc` filter does, and histograms `t(SC pair) - t(accept)` of every accept with every SC pair within the range of the
+same TF. The particle that made the E16 trigger shows as a peak (about -1.9 us) on a flat chance background; the window of the filter
+is set around it.
+
+```
+build/online-filter/bin/e88-e16-sc-scan --input run000123.dat --param /path/to/index.txt --output e16scan123
+```
+
+Options: `--run N` (default: the FileSink header), `--sc-pair-ns`, `--tdc-lsb-ns` (default: the settings), `--range-ns` (default 5000),
+`--bin-ns` (default 1), `--accept-plane DETECTOR,MODULE,LAYER` (default `TRIG,0,3`), `--max-frames`. Output files: `<prefix>.dt.csv`,
+`<prefix>.gap.csv` (time from one accept to the next in the same TF, 10 ns bins up to 100 us, for double pulses and the dead time) and
+`<prefix>.json` (counts: TFs, TFs with an accept, accepts, SC pairs).
+
 ## SC-MRPC time distributions (`e88-sc-mrpc-scan`)
 
 An analysis helper, built with the other tools but not installed. It reads a FileSink file (a raw run file or the output of a filter) and
@@ -137,7 +176,7 @@ It reads the file only and handles about 700 time frames per second per process.
 
 ## In the DAQ chain (`e88-sc-filter-device`)
 
-The FairMQ device makes the same decision (`core/ScFilterRun`, `--kind sc` by default, `--kind sc-mrpc`, `--kind sc-mrpc-pairs`, `--kind trigger` or `--kind prescale`; `--mrpc-window`, `--sc-mrpc-window` and `--trigger-segments` as above) on time frames
+The FairMQ device makes the same decision (`core/ScFilterRun`, `--kind sc` by default, `--kind sc-mrpc`, `--kind sc-mrpc-pairs`, `--kind e16-sc`, `--kind trigger` or `--kind prescale`; `--mrpc-window`, `--sc-mrpc-window`, `--e16-sc-window` and `--trigger-segments` as above) on time frames
 received from a channel and sends the kept time frames unchanged to its output channel. It is built when FairMQ is found:
 
 ```bash
@@ -152,14 +191,14 @@ it otherwise, so the filter never holds up the run file; compare `received` in t
 
 - The run number is the NestDAQ run number (property `run_number`, as for the FileSink); the parameters are read for it at every RUN.
 - The launcher gives the windows to every filter device of the session with `--filter-sc-pair-window NS` (`--window`),
-  `--filter-mrpc-pair-window NS` (`--mrpc-window`) and `--filter-sc-mrpc-window=LO,HI` (`--sc-mrpc-window`; the equal sign keeps a
-  negative LO from being read as an option); without them the device takes `sc_pair_window`, `mrpc_pair_window` and `e88sw_mrpc` of the
-  settings. The windows used are in the summary of every run and in the session report (`side_filter.windows`).
+  `--filter-mrpc-pair-window NS` (`--mrpc-window`), `--filter-sc-mrpc-window=LO,HI` (`--sc-mrpc-window`; the equal sign keeps a
+  negative LO from being read as an option) and `--filter-e16-sc-window=LO,HI` (`--e16-sc-window`); without them the device takes
+  `sc_pair_window`, `mrpc_pair_window`, `e88sw_mrpc` and `e16_sc` of the settings. The windows used are in the summary of every run and in the session report (`side_filter.windows`).
 - Options: `--prescale N` (required), `--prescale-offset`, `--window`, `--tdc-lsb-ns`, `--sc-modules`, `--e88-param` (or
   `--e88-detector-def`, `--e88-channel-map`, `--e88-settings`), `--marks-dir` (required).
 - At every STOP it writes `<marks-dir>/runXXXXXX_sc.marks.tsv` (`_ps` for the plain prescale) and `runXXXXXX_sc.summary.json` (as the file version, plus `send_failed`).
   If the parameters cannot be read for the run, it logs the error, sends nothing and writes the error in the summary.
-- `--run-settings FILE` is read at every RUN (`core/RunSettings`): lines `kind sc|sc-mrpc|sc-mrpc-pairs|trigger|prescale|off` and `prescale N` replace the start
+- `--run-settings FILE` is read at every RUN (`core/RunSettings`): lines `kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|trigger|prescale|off` and `prescale N` replace the start
   options for that run, so the filter can be changed between runs without restarting the session. `off` keeps nothing in the run.
   A file that cannot be read is an error of that run (nothing is sent). The summary records the kind and N used (`"filter": "off"` for off).
   `--suffix S` keeps the names `runXXXXXX_S.*` for every run whatever the kind (the side-output FileSink is started with one suffix);
