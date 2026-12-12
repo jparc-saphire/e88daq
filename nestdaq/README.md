@@ -66,7 +66,7 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     the run file, with `runXXXXXX_sc.marks.tsv` and `runXXXXXX_sc.summary.json`. The run file is unchanged: the TimeFrameBuilder
     sends to the side output only when the filter can take the time frame. The summaries are copied into the chain report.
     `--prescale-filter N` runs the plain prescale (1 of N time frames, content not read, no parameters) the same way and writes
-    `runXXXXXX_ps.dat`. One side-output filter per session. Its kind (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `trigger`, `prescale`, `off`) and N can be changed between runs:
+    `runXXXXXX_ps.dat`. One side-output filter per session. Its kind (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `trigger`, `prescale`, `off`) and N can be changed between runs:
     the filter reads `run-settings.txt` in the output directory at every RUN (written at the start, replaced by the session page;
     `--initial-filter-settings KIND:N` makes the start value the settings of the previous session instead of the filter options),
     the file names keep the suffix of the session, and the summary of each run records the kind and N used.
@@ -121,7 +121,7 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     or absent monitor does not slow the DAQ down. Without `--no-file` the option is ignored, so one command line serves both kinds of run; it excludes
     `--analyzer-http`. The port is open to every host that can reach the address: bind it to a private network.
   - `--filter-without-file` (with `--no-file` and a side-output filter) keeps the filter instead of skipping it: the filter's files are then the only output of the
-    run (no run file, no monitor: the filter takes the `dqm` output). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `trigger`;
+    run (no run file, no monitor: the filter takes the `dqm` output). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `trigger`;
     the output files are named after it) and `--filter-workers N` runs N filter devices on the same `dqm` output, each with its own files (`_w1` ... `_wN`) and its own
     unbiased prescale (1 of N of the time frames it receives). One filter of the `sc-mrpc` kinds handles about 0.3 GB/s of time frames; the TimeFrameBuilder skips
     the time frames that no filter can take, so too few workers lose time frames (without a bias). Marks and summaries are written per worker.

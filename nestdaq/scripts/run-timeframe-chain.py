@@ -153,7 +153,7 @@ def wait_sampler_tcp(procs, output, keys, timeout=10):
         time.sleep(.1)
 
 
-def filter_window_args(sc_pair,mrpc_pair,sc_mrpc):
+def filter_window_args(sc_pair,mrpc_pair,sc_mrpc,e16_sc=None):
     """Options of the filter device for the windows given at the start (empty: the device takes them from the E88 settings)."""
     out=[]
     if sc_pair is not None:
@@ -167,6 +167,11 @@ def filter_window_args(sc_pair,mrpc_pair,sc_mrpc):
         except ValueError:raise ValueError('--filter-sc-mrpc-window needs LO,HI') from None
         if not lo<hi:raise ValueError('--filter-sc-mrpc-window needs LO < HI')
         out+=[f'--sc-mrpc-window={lo!r},{hi!r}']   # one token: a value that starts with - is not taken for an option
+    if e16_sc is not None:
+        try:lo,hi=(float(x) for x in e16_sc.split(','))
+        except ValueError:raise ValueError('--filter-e16-sc-window needs LO,HI') from None
+        if not lo<hi:raise ValueError('--filter-e16-sc-window needs LO < HI')
+        out+=[f'--e16-sc-window={lo!r},{hi!r}']
     return out
 
 def main():
@@ -186,13 +191,14 @@ def main():
     p.add_argument('--webctl',metavar='ADDR:PORT',help='hand control to daq-webctl listening here (for example 127.0.0.1:8080); --seconds is ignored')
     p.add_argument('--sc-filter-prescale',type=int,metavar='N',help='run the SC coincidence filter on the dqm output; N: unbiased prescale (keep 1 of N time frames regardless of content, N >= 1)')
     p.add_argument('--e88-param',type=Path,help='E88 parameter index for the SC filter (required with --sc-filter-prescale)')
-    p.add_argument('--filter-kind',choices=['sc','sc-mrpc','sc-mrpc-pairs','trigger'],default='sc',help='kind of the filter given by --sc-filter-prescale at the start (the session page can change it between runs); the output files are named after it unless it is sc')
+    p.add_argument('--filter-kind',choices=['sc','sc-mrpc','sc-mrpc-pairs','e16-sc','trigger'],default='sc',help='kind of the filter given by --sc-filter-prescale at the start (the session page can change it between runs); the output files are named after it unless it is sc')
     p.add_argument('--filter-workers',type=int,default=1,metavar='N',help='run N filter devices side by side on the dqm output, each with its own output files (_w1 ... _wN) and its own unbiased prescale; one filter handles about 0.3 GB/s of the sc-mrpc kinds')
     p.add_argument('--filter-without-file',action='store_true',help='with --no-file keep the side-output filter (its files are then the only output of the run); the dqm output is not available to a monitor then')
     p.add_argument('--initial-filter-settings',metavar='KIND:N',help='kind and prescale factor written to run-settings.txt at the start (the settings of the previous session); the device starts as given by --sc-filter-prescale or --prescale-filter, and reads this file at every RUN. Ignored, with a warning, when the session has no filter or the kind needs parameters (--e88-param) that are not given')
     p.add_argument('--filter-sc-pair-window',type=float,metavar='NS',help='SC filter kinds: max |t(up) - t(down)| of an SC pair [ns], given to the filter device as --window (default: sc_pair_window of the E88 settings)')
     p.add_argument('--filter-mrpc-pair-window',type=float,metavar='NS',help='sc-mrpc kinds: max |t(up) - t(down)| of an MRPC pair [ns], given as --mrpc-window (default: mrpc_pair_window of the E88 settings)')
     p.add_argument('--filter-sc-mrpc-window',metavar='LO,HI',help='sc-mrpc kinds: t(MRPC pair) - t(SC pair) range [ns], given as --sc-mrpc-window (default: e88sw_mrpc of the E88 settings); write --filter-sc-mrpc-window=LO,HI when LO is negative')
+    p.add_argument('--filter-e16-sc-window',metavar='LO,HI',help='e16-sc kind: t(SC pair) - t(E16 trigger accept) range [ns], given as --e16-sc-window (default: e16_sc of the E88 settings); write --filter-e16-sc-window=LO,HI when LO is negative')
     p.add_argument('--prescale-filter',type=int,metavar='N',help='run the plain prescale filter on the dqm output: keep 1 of N time frames (N >= 1), run<NNNNNN>_ps.dat')
     p.add_argument('--sc-filter-exe',type=Path,default=ROOT/'build/online-filter/bin/e88-sc-filter-device',help='filter device executable (both kinds)')
     p.add_argument('--analyzer-http',metavar='ADDR:PORT',help='run the online analyzer on the run file and serve its histograms here (for example 127.0.0.1:18090); uses --e88-param when given')
@@ -230,9 +236,9 @@ def main():
     sc_filter=a.sc_filter_prescale is not None or a.prescale_filter is not None
     skipped_filter=None
     if a.filter_workers<1 or a.filter_workers>16:p.error('--filter-workers: 1 to 16')
-    try:filter_windows=filter_window_args(a.filter_sc_pair_window,a.filter_mrpc_pair_window,a.filter_sc_mrpc_window)
+    try:filter_windows=filter_window_args(a.filter_sc_pair_window,a.filter_mrpc_pair_window,a.filter_sc_mrpc_window,a.filter_e16_sc_window)
     except ValueError as e:p.error(str(e))
-    if filter_windows and a.sc_filter_prescale is None:p.error('--filter-sc-pair-window, --filter-mrpc-pair-window and --filter-sc-mrpc-window need --sc-filter-prescale')
+    if filter_windows and a.sc_filter_prescale is None:p.error('--filter-sc-pair-window, --filter-mrpc-pair-window, --filter-sc-mrpc-window and --filter-e16-sc-window need --sc-filter-prescale')
     if a.filter_without_file and not a.no_file:
         print('#W: --filter-without-file is used only with --no-file; ignored for this run',file=sys.stderr,flush=True);a.filter_without_file=False
     if a.no_file and sc_filter and not a.filter_without_file:

@@ -1,6 +1,6 @@
 """Settings file of the side-output filter, read by the filter device at every RUN.
 
-    kind sc|sc-mrpc|sc-mrpc-pairs|trigger|prescale|off   (the first names scmrpc and scmrpcslim are still read)
+    kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|trigger|prescale|off   (the first names scmrpc and scmrpcslim are still read)
     prescale N            (N >= 1)
 
 The launcher writes the settings given at the start of the session; the session page replaces them between runs.
@@ -9,7 +9,7 @@ The file is replaced atomically, so the device never reads half of it.
 import os
 from pathlib import Path
 
-KINDS = ('sc', 'sc-mrpc', 'sc-mrpc-pairs', 'trigger', 'prescale', 'off')
+KINDS = ('sc', 'sc-mrpc', 'sc-mrpc-pairs', 'e16-sc', 'trigger', 'prescale', 'off')
 # The first names of two kinds, still accepted (settings files and applied settings written earlier).
 ALIASES = {'scmrpc': 'sc-mrpc', 'scmrpcslim': 'sc-mrpc-pairs'}
 
@@ -20,7 +20,7 @@ def canonical(kind):
 
 def check(kind, prescale):
     if kind not in KINDS:
-        raise ValueError('kind must be sc, sc-mrpc, sc-mrpc-pairs, trigger, prescale or off')
+        raise ValueError('kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, trigger, prescale or off')
     if not isinstance(prescale, int) or isinstance(prescale, bool) or not 1 <= prescale <= 10**9:
         raise ValueError('prescale must be an integer from 1 to 1000000000')
 

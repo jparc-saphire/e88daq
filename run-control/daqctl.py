@@ -145,10 +145,11 @@ def main(argv=None):
     ap.add_argument('--e88-param', help='E88 parameter index for the SC filter (required with --sc-filter-prescale) and the online analyzer')
     ap.add_argument('--prescale-filter', type=int, metavar='N', help='timeframe run: also write run<NNNNNN>_ps.dat with 1 of N time frames (plain prescale on the side output)')
     ap.add_argument('--analyzer-http', metavar='ADDR:PORT', help='timeframe run: run the online analyzer on the run file and serve its histograms here')
-    ap.add_argument('--filter-kind', choices=['sc', 'sc-mrpc', 'sc-mrpc-pairs', 'trigger'], default='sc', help='timeframe run: kind of the side-output filter given by --sc-filter-prescale at the start')
+    ap.add_argument('--filter-kind', choices=['sc', 'sc-mrpc', 'sc-mrpc-pairs', 'e16-sc', 'trigger'], default='sc', help='timeframe run: kind of the side-output filter given by --sc-filter-prescale at the start')
     ap.add_argument('--filter-sc-pair-window', type=float, metavar='NS', help='timeframe run: SC pair window of the side-output filter [ns] (default: sc_pair_window of the E88 settings); see run-timeframe-chain.py')
     ap.add_argument('--filter-mrpc-pair-window', type=float, metavar='NS', help='timeframe run: MRPC pair window of the side-output filter [ns] (default: mrpc_pair_window of the E88 settings)')
     ap.add_argument('--filter-sc-mrpc-window', metavar='LO,HI', help='timeframe run: t(MRPC pair) - t(SC pair) range of the side-output filter [ns] (default: e88sw_mrpc of the E88 settings); write --filter-sc-mrpc-window=LO,HI when LO is negative')
+    ap.add_argument('--filter-e16-sc-window', metavar='LO,HI', help='timeframe run: t(SC pair) - t(E16 trigger accept) range of the side-output filter [ns] (default: e16_sc of the E88 settings); write --filter-e16-sc-window=LO,HI when LO is negative')
     ap.add_argument('--initial-filter-settings', metavar='KIND:N', help='timeframe run: kind and prescale factor the side-output filter starts with (the settings of the previous session; session-server adds it); see run-timeframe-chain.py')
     ap.add_argument('--filter-workers', type=int, default=1, help='timeframe run: number of filter devices side by side, each with its own output files')
     ap.add_argument('--filter-without-file', action='store_true', help='timeframe run, with --no-file: keep the side-output filter; its files are then the only output')
@@ -209,7 +210,7 @@ def main(argv=None):
             raise ValueError('--dqm-bind applies to the timeframe run only')
         if args.dqm_bind and args.analyzer_http:
             raise ValueError('--dqm-bind and --analyzer-http are exclusive')
-        filter_windows = args.filter_sc_pair_window is not None or args.filter_mrpc_pair_window is not None or args.filter_sc_mrpc_window is not None
+        filter_windows = args.filter_sc_pair_window is not None or args.filter_mrpc_pair_window is not None or args.filter_sc_mrpc_window is not None or args.filter_e16_sc_window is not None
         if (args.filter_kind != 'sc' or args.filter_workers != 1 or args.filter_without_file or args.initial_filter_settings or filter_windows) and (args.action != 'run' or args.builder != 'timeframe'):
             raise ValueError('--filter-kind, --filter-workers, --filter-without-file, --initial-filter-settings and the filter windows apply to the timeframe run only')
         result['no_file'] = args.no_file
@@ -319,6 +320,8 @@ def main(argv=None):
                     cmd += [f'--filter-mrpc-pair-window={args.filter_mrpc_pair_window!r}']
                 if args.filter_sc_mrpc_window is not None:
                     cmd += [f'--filter-sc-mrpc-window={args.filter_sc_mrpc_window}']   # one token: LO may be negative
+                if args.filter_e16_sc_window is not None:
+                    cmd += [f'--filter-e16-sc-window={args.filter_e16_sc_window}']   # one token: LO is negative
                 if args.filter_without_file:
                     cmd += ['--filter-without-file']
                 if args.no_file:
