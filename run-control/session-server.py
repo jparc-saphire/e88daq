@@ -201,9 +201,45 @@ def session_command(template, run_number, out, no_file=False, filter_settings=No
     return command
 
 
+class AutoSync:
+    """One polling controller per session server. Never replay a missed edge."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.owner = None
+        self.until = 0
+
+    def poll(self, token):
+        if not self.path:
+            return {'error': 'No E16 status file configured'}
+        if not re.fullmatch('[0-9a-f]{32}', token):
+            return {'error': 'Invalid client'}
+        with self.lock:
+            now = time.monotonic()
+            if now < self.until and token != self.owner:
+                return {'error': 'Another controller is following E16'}
+            try:
+                with open(self.path, 'rb') as stream:
+                    raw = stream.read(4097)
+                    age = time.time() - os.fstat(stream.fileno()).st_mtime
+                if len(raw) > 4096 or not 0 <= age <= 3:
+                    raise ValueError
+                data = json.loads(raw)
+                state, run = data['state'], data['run']
+                if state not in ('RUNNING', 'STOPPED') or type(run) is not int or not 0 <= run < 2**53:
+                    raise ValueError
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                return {'error': 'Missing, stale or invalid E16 status'}
+            fresh = now >= self.until
+            self.owner, self.until = token, now + 5
+            return {'state': state, 'run': run, 'fresh': fresh}
+
+
 class Sessions:
     def __init__(self, env, config_path):
         self.env, self.config_path = env, config_path
+        self.sync = AutoSync(env.get('E16_STATUS_FILE'))
         self.base = Path(env['SESSION_OUT_BASE'])
         self.data = Path(env['SESSION_DATA_DIR'])
         self.base.mkdir(parents=True, exist_ok=True)
@@ -621,13 +657,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ('/start', '/prepare', '/run-settings', '/run-comment'):
+        if path not in ('/start', '/prepare', '/run-settings', '/run-comment', '/auto-sync'):
             return self.send(404, 'not found', 'text/plain')
         # Only accept requests from these pages (same host), not from other sites.
         origin = self.headers.get('Origin') or self.headers.get('Referer') or ''
         host = self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or ''
         if urllib.parse.urlsplit(origin).netloc != host:
-            if path in ('/run-settings', '/run-comment'):
+            if path in ('/run-settings', '/run-comment', '/auto-sync'):
                 return self.send(403, json.dumps({'error': 'the request did not come from this page'}), 'application/json')
             return self.send(403, render(self.sessions, 'Refused: the request did not come from this page.'))
         if path == '/prepare':
@@ -638,6 +674,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(303, '', headers=[('Location', './')])
         length = int(self.headers.get('Content-Length') or 0)
         form = urllib.parse.parse_qs(self.rfile.read(min(length, 4096)).decode(), keep_blank_values=True)
+        if path == '/auto-sync':
+            result = self.sessions.sync.poll(form.get('token', [''])[0])
+            return self.send(200, json.dumps(result), 'application/json')
         if path == '/run-comment':
             try:
                 result = self.sessions.set_comment(form.get('comment', [''])[0])

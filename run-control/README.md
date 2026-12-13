@@ -170,3 +170,20 @@ Pass `--board-lock <file>` to daqctl when the mezzanine scaler collector is enab
 The lock covers board inspection, mezzanine surveys and preparation; a busy lock fails before board access.
 It is released before the DAQ session starts. Pass the same option to mznctl and use `flock -n <file>` around vendor
 utilities. Existing session launchers must be configured to pass the option before enabling concurrent monitoring.
+
+### Auto sync mode (E16)
+
+Set `E16_STATUS_FILE` in the session server configuration to a trusted local
+regular file. The input contract is provisional. The producer must atomically
+refresh a JSON snapshot such as `{"state":"STOPPED","run":42}` every second,
+including while idle. Only STOPPED and RUNNING are accepted. Never refresh
+the timestamp of a stale upstream sample. Without this setting sync is unavailable.
+
+Keep one controller page open, select all devices, enable auto increment and
+check Auto sync mode while E88 is READY and E16 is STOPPED. The page polls
+once per second and sends ordinary RUN and STOP commands on observed changes.
+E88 keeps its own run numbering. A second page must wait five seconds after
+polling stops. Manual transitions cancel tracking in that page. Coordinate
+manual operations across clients separately. Browser suspension, missed
+transitions, stale input (over three seconds) or a lost connection can leave
+E88 running. Check E88 manually before rearming. Closing the page sends no STOP.
