@@ -707,8 +707,8 @@ def render_reconfig(r, esc):
     return f'''<form class="box" method="post" action="reconfig" onsubmit="return confirm({esc(json.dumps(RECONFIG_CONFIRM))})">
 <button type="submit">Reconfigure all AMANEQ boards</button>
 <span class="muted">Reloads the firmware of every AMANEQ board from flash: the root first (every link drops for a moment),
-then the Receiver, the other boards and the HR-TDC boards (both mezzanines, then the base), and prepares the HR-TDC
-boards. Use it when the data of an HR-TDC mezzanine is shifted by whole heartbeat frames. A board that reports a bus
+then the Receiver, the other boards and the HR-TDC boards (the base; this resets the logic of its mezzanines), and
+prepares the HR-TDC boards. Use it when the data of an HR-TDC mezzanine is shifted by whole heartbeat frames. A board that reports a bus
 error needs a power cycle.</span>{done}</form>'''
 
 

@@ -14,8 +14,8 @@ RECONFIG_MZN=$CTL/amaneq-soft/install/StrHRTDC/bin/reconfig_mzn
 
 run-control/daqctl.py status  --reader "$READER" --out <new-dir>
 run-control/daqctl.py prepare --reader "$READER" --initialize "$INITIALIZE" --out <new-dir>
-run-control/daqctl.py reconfig --reader "$READER" --initialize "$INITIALIZE" \
-                              --reconfig-fpga "$RECONFIG_FPGA" --reconfig-mzn "$RECONFIG_MZN" --out <new-dir>
+run-control/daqctl.py reconfig --reader "$READER" --initialize "$INITIALIZE" --reconfig-fpga "$RECONFIG_FPGA" --out <new-dir>
+# add --reconfig-mzn "$RECONFIG_MZN" only to reload the HR-TDC mezzanines from flash too (see below)
 run-control/daqctl.py run     --reader "$READER" --writer "$WRITER" --set-hbfstate "$SET_HBFSTATE" \
                               --run-number <E88 run number> --seconds 10 --out <new-dir>
 ```
@@ -39,13 +39,18 @@ wrappers that take the shared board-access lock.
   A missing or FAILED neighbor entry (for example left while a board was off) is probed once with `ping` and checked again.
 - `prepare` runs `initialize` only on HR-TDC boards that are not ready, and checks the success messages and the state afterwards.
   After power-up or a reset, run `status` and, if needed, `prepare`.
-- `reconfig` reloads every AMANEQ FPGA from flash and then prepares, as a power cycle would without touching the crates:
+- `reconfig` reloads every AMANEQ base FPGA from flash and then prepares, without touching the crates:
   - It first reads every board (identity and links) and checks that the root HBF is off; a board that does not answer stops
     it before any request.
   - The root goes first. Every MIKUMARI link drops while it reloads; the action waits until the root identity and the links
     of every board are back.
-  - Then every other board is reloaded. On an HR-TDC board both mezzanines go first, one at a time with a pause
-    (`--mzn-gap`, 5 s), and the base after them.
+  - Then every other board is reloaded. Reloading an HR-TDC base resets the logic of its mezzanines (forced reset), but
+    does not reload them from flash.
+  - `--reconfig-mzn <reconfig_mzn>` also reloads the HR-TDC mezzanines from flash through the bus bridge, both before the
+    base, one at a time with a pause (`--mzn-gap`, 5 s). It is not the default: a mezzanine starts reloading about 150 ns
+    before it answers the bridge, and on some boards it does not answer at all, so the bus controller of the base waits
+    until a power cycle. Use it only when the flash contents must be loaded again (for example after an uncorrectable
+    SEM error), or reload the mezzanine over JTAG instead.
   - It waits until every identity and link is back (`--reconfig-wait`, 60 s each), then initializes the HR-TDC boards as
     `prepare` does. The report records the requests and how long each wait took (`reconfig`).
   - Only identity, link and HBF registers are read while the boards reload, never a mezzanine: a mezzanine that is still
@@ -54,8 +59,8 @@ wrappers that take the shared board-access lock.
     the bus controller of that board is stuck: the board gets no more requests and is not waited for, the other boards go
     on and are prepared, and the action ends with `FAIL_STOP` naming the board, which needs a power cycle
     (`reconfig.stuck`). A stuck root stops the action at once.
-  - `--skip-mzn-reconfig <board>` (repeatable) leaves the mezzanines of that HR-TDC board out; its base is still reloaded.
-    Use it for a board whose bus controller stops when its mezzanine is reloaded.
+  - With `--reconfig-mzn`, `--skip-mzn-reconfig <board>` (repeatable) leaves the mezzanines of that HR-TDC board out; its
+    base is still reloaded.
   - The report keeps every request as it is sent (`reconfig.requests`, with the error of a failed one), so the progress
     is recorded also when the action stops.
   - The board-access lock (`--board-lock`) is held from the first read to the end of the preparation, so the scaler
