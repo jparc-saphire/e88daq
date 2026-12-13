@@ -206,6 +206,17 @@ and RUNNING (12) are mapped to STOPPED and RUNNING. Both run number
 and start time must change on entry to RUNNING. Other states or inconsistent
 reads disarm tracking. Verify the actual ordering before using automatic control.
 
+If socket metrics stop in READY, the sender can opt into
+`E16_READY_CLOCK=observation` after verifying the state mapping.
+Only for READY (11) with a valid, nonfuture `metrics:last-update-ns`
+from the current epoch (at least 10^18 ns), this sets `updated_ns` to
+the time immediately before the first successful Redis read. Both samples
+must agree on state and start time and the read must finish within three
+seconds. This proves only that Redis returned READY. A retained READY
+value can outlive its producer. Verify publisher liveness independently
+before arming. RUNNING always requires fresh process metrics. Test with
+`python3 e16_status.py --stream --once` on the sender before forwarding.
+
 ### Publish status over an existing NFS share
 
 Run the publisher on the Redis side with Linux and Python 3.8 or later.

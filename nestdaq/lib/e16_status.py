@@ -37,6 +37,7 @@ def e16_snapshot(env):
         return read('METRICS', [('HGET', key, 'TrgBuilder-0') for key in
                                 ('metrics:state-id', 'metrics:start_time', heartbeat_key)])
 
+    observed = time.time_ns()
     before = metrics()
     number, = read('RUN', [('GET', 'run_info:latest_run_number')])
     state, start, heartbeat = metrics()
@@ -46,6 +47,9 @@ def e16_snapshot(env):
         raise SnapshotError('run_info:latest_run_number missing')
     if not number.isdigit() or len(number) > 16 or int(number) >= 2**53:
         raise SnapshotError('run_info:latest_run_number invalid or out of range')
+    if state not in (b'11', b'12'):
+        label = state.decode() if state and state.isdigit() and len(state) <= 3 else 'missing or invalid'
+        raise SnapshotError(f'TrgBuilder-0 state-id {label}, expected 11 or 12')
     if heartbeat is None:
         raise SnapshotError('TrgBuilder-0 heartbeat missing')
     try:
@@ -57,13 +61,16 @@ def e16_snapshot(env):
             stamp = int(float(heartbeat) * 1e9)
     except (ValueError, OverflowError):
         raise SnapshotError('TrgBuilder-0 heartbeat has invalid format') from None
-    age = time.time_ns() - stamp
+    now = time.time_ns()
+    # The socket metrics clock can stop in READY. Only attest the time
+    # of this successful, bracketed Redis observation in that case.
+    if (state == b'11' and env.get('E16_READY_CLOCK') == 'observation'
+            and heartbeat_key == 'metrics:last-update-ns' and 10**18 <= stamp <= now):
+        stamp = observed
+    age = now - stamp
     if not 0 <= age <= 3_000_000_000:
         reason = 'future' if age < 0 else 'stale'
         raise SnapshotError(f'TrgBuilder-0 heartbeat {reason}: age_ns={age}, updated_ns={stamp}')
-    if state not in (b'11', b'12'):
-        label = state.decode() if state and state.isdigit() and len(state) <= 3 else 'missing or invalid'
-        raise SnapshotError(f'TrgBuilder-0 state-id {label}, expected 11 or 12')
     if state == b'12' and not start:
         raise SnapshotError('TrgBuilder-0 start_time missing during RUNNING')
     try:

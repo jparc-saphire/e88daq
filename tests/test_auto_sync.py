@@ -219,3 +219,34 @@ if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
                 self.assertEqual(e16_status.main(), 1)
             self.assertEqual(out.getvalue(), '')
             self.assertIn(reason, err.getvalue())
+
+    def test_ready_observation_clock(self):
+        from unittest.mock import patch
+        import e16_status
+        env = {f'E16_{group}_{name}': value for group in ('METRICS', 'RUN')
+               for name, value in [('HOST', 'localhost'), ('PORT', '1'), ('DB', '0')]}
+        now = 1797134429103828046
+        old = b'1797107579601016977'
+
+        def sample(state=b'11', beat=old, elapsed=0, changed=False):
+            before = [state, b'old', beat]
+            after = [state, b'new', beat] if changed else before
+            with patch.object(e16_status.time, 'time_ns', side_effect=[now, now+elapsed]), \
+                    patch.object(e16_status.redis_lite, 'commands', side_effect=[before, [b'42'], after]):
+                return e16_status.e16_snapshot(env)
+
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            sample()
+        env['E16_READY_CLOCK'] = 'observation'
+        self.assertEqual(sample(), dict(state='STOPPED', start='old', run=42, updated_ns=now))
+        for invalid in (None, b'bad', b'1', b'1797107579', str(now+1).encode()):
+            with self.assertRaises(ValueError):
+                sample(beat=invalid)
+        for state in (b'12', b'3', b'2'):
+            with self.assertRaises(ValueError):
+                sample(state)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            sample(changed=True)
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            sample(elapsed=3_000_000_001)
+        self.assertEqual(sample(b'12', str(now-100).encode())['updated_ns'], now-100)
