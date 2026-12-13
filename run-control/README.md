@@ -211,7 +211,11 @@ including while idle. Only STOPPED and RUNNING are accepted. Never refresh
 the timestamp of a stale upstream sample. Without this setting sync is unavailable.
 
 Keep one controller page open, select all devices, enable auto increment and
-check Auto sync mode while E88 is READY and E16 is STOPPED. The page polls
+check Auto sync mode while E88 is READY and E16 is STOPPED. To join an E16
+run in progress, manually start E88, wait until all devices show RUNNING
+and then check Auto sync mode. The first poll records the current E16 run
+without sending a command or changing the E88 run number. The next E16
+STOP or confirmed run change will stop this manually started run. The page polls
 once per second and sends ordinary RUN and STOP commands on observed changes.
 A higher E16 run number during RUNNING triggers STOP even if the intervening
 STOPPED sample was missed. With start times, both fields must change to confirm

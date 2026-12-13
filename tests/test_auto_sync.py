@@ -31,7 +31,8 @@ class SyncTests(unittest.TestCase):
         follow = page[page.index('function FollowE16'):page.index('async function PollSync')]
         subprocess.run(['gjs', '-c', follow + """
 const socket = {readyState: 1}, WebSocket = {OPEN: 1}, socketClosed = false;
-const summaryTime = Date.now(), syncNote = {}, client = {}, sent = [];
+const summaryTime = Date.now(), syncNote = {}, sent = [];
+let client = {};
 const document = {getElementById: () => ({checked:true}), querySelector: s => s};
 function SelectedTexts() { return ['all']; }
 let allowed = ['RUN'];
@@ -86,6 +87,36 @@ reject(() => FollowE16(client, {state:'STOPPED', run:6, fresh:true}));
 client.validAt -= 3000;
 reject(() => FollowE16(client, stale));
 check('RUN,STOP,RUN,STOP,RUN,STOP');
+
+// Join a manually started run. Arming and repeated samples send nothing.
+client = {};
+sent.length = 0;
+allowed = [];
+reject(() => running(7, 'manual'));
+allowed = ['STOP'];
+reject(() => poll('STOPPED', 7));
+FollowE16(client, {state:'RUNNING', run:7, start:'manual', fresh:true});
+running(7, 'manual');
+check('');
+poll('STOPPED', 7);
+poll('STOPPED', 7);
+check('STOP');
+allowed = ['RUN'];
+poll('STOPPED', 7);
+running(8, 'next');
+check('STOP,RUN');
+
+// No intervening STOPPED sample. Wait for READY before the next run.
+client = {};
+sent.length = 0;
+allowed = ['STOP'];
+running(8, 'next');
+running(9, 'following');
+running(9, 'following');
+check('STOP');
+allowed = ['RUN'];
+running(9, 'following');
+check('STOP,RUN');
 """], check=True)
 
     @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
