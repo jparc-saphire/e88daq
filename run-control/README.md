@@ -226,6 +226,11 @@ the last valid poll. Continued failure or loss of the polling lease disarms
 tracking. An armed page retries a timed-out two-second status request once
 if the last valid poll was less than four seconds ago. No transition is
 retried. A response after a five-second gap cannot trigger a command.
+Timeout details show the attempt, browser request stage, elapsed time, last valid
+sample age and page visibility. Match the poll timestamp to the session server
+access log. The Server-Timing header measures the E16 lookup, including lock
+wait. Lookups taking at least 500 ms also generate a slow poll log entry.
+An unanswered request alone cannot identify the source of the delay.
 E88 keeps its own run numbering. A second page must wait five seconds after
 polling stops. Manual transitions cancel tracking in that page. Coordinate
 manual operations across clients separately. Browser suspension, missed

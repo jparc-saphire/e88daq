@@ -771,8 +771,15 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get('Content-Length') or 0)
         form = urllib.parse.parse_qs(self.rfile.read(min(length, 4096)).decode(), keep_blank_values=True)
         if path == '/auto-sync':
+            started = time.monotonic()
             result = self.sessions.sync.poll(form.get('token', [''])[0])
-            return self.send(200, json.dumps(result), 'application/json')
+            elapsed_ms = (time.monotonic() - started) * 1000
+            if elapsed_ms >= 500:
+                poll_id = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('poll', [''])[0]
+                self.log_message('Slow E16 status poll %.0f ms poll=%s', elapsed_ms,
+                                 poll_id if re.fullmatch('[0-9]{1,16}', poll_id) else '-')
+            return self.send(200, json.dumps(result), 'application/json',
+                             headers=[('Server-Timing', f'e16;dur={elapsed_ms:.1f}')])
         if path == '/run-comment':
             try:
                 result = self.sessions.set_comment(form.get('comment', [''])[0])
