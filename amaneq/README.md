@@ -87,7 +87,7 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   `e88_amaneq_sem_corrections_total{board,fpga}` (increases since the collector started, modulo 2^16),
   `..._correction_count`, `..._alarm{alarm=watchdog|uncorrectable}`, `..._read_ok`, `..._sample_age_seconds` and
   `..._board_stopped{board}`; raw readings go to daily `amaneq-sem-*.jsonl` files. A raised alarm is also printed
-  on standard error. Nothing is done to the board: an uncorrectable error needs a reconfiguration, which is an
+  on standard error. Nothing is done to the board: an uncorrectable error needs a reconfiguration (`../run-control/daqctl.py reconfig`), which is an
   operator decision.
 - The SEM reader is stricter than the scaler reader, because a mezzanine that does not answer a bus-bridge request
   blocks the RBCP of the whole board until a power cycle. It checks every address against a fixed allow list before

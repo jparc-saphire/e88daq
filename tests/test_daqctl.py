@@ -3,6 +3,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('daqctl', pathlib.Path(__file__).resolve().parents[1] / 'run-control' / 'daqctl.py')
@@ -55,6 +56,95 @@ class BoardInspectionTests(unittest.TestCase):
                 patch.object(m, 'read', return_value=2):
             with self.assertRaisesRegex(RuntimeError, 'firmware identity mismatch'):
                 m.inspect(board, 'reader', [])
+
+
+class ReconfigTests(unittest.TestCase):
+    """reconfig: root first, then (after the links are back) the other boards, HR-TDC mezzanines one at a time before the
+    base; then the HR-TDC boards are prepared. Only identity, link and HBF registers are read."""
+    IDENTITY = {'192.0.2.16': 0xf1000209, '192.0.2.18': 0x00020003, '192.0.2.30': 0xc480020a}
+    TOOLS = ['--initialize', '/fake/init', '--reconfig-fpga', '/fake/rf', '--reconfig-mzn', '/fake/rm']
+
+    def run_case(self, hbf=0, write=None, identity=None, rows=None, extra=()):
+        identity = identity or (lambda ip: self.IDENTITY[ip])
+        def read(reader, ip, address, width, events):
+            return hbf if address == 0x00b00000 else identity(ip)
+        def inspect(board, reader, events):
+            ready = rows.pop(0) if rows else True
+            return {'linked': True, 'ready': ready}
+        writes = []
+        def reconfig_write(command, events, timeout=15):
+            writes.append(command)
+            if write:
+                write(command)
+            return ''
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'read', side_effect=read), \
+                patch.object(m, 'inspect', side_effect=inspect), patch.object(m, 'reconfig_write', side_effect=reconfig_write), \
+                patch.object(m, 'invoke', return_value='DDR initialize succeeded (MZN-U) DDR initialize succeeded (MZN-D) '
+                             'LUT is ready! (MIF-U) LUT is ready! (MIF-D)') as invoke, \
+                patch.object(m.time, 'sleep') as sleep:
+            rc = m.main(SETUP + ['reconfig', '--reader', '/fake/reader', '--out', d + '/r'] + self.TOOLS + list(extra))
+            report = json.loads((pathlib.Path(d) / 'r' / 'report.json').read_text())
+        return rc, writes, invoke.call_args_list, sleep.call_args_list, report
+
+    def test_order_and_prepare(self):
+        # before: 3 boards; after root: 3; after all: 3; final inspection: hrtdc not ready, then ready after initialize
+        rows = [True] * 9 + [True, True, False, True]
+        rc, writes, calls, sleeps, report = self.run_case(rows=rows)
+        self.assertEqual(rc, 0, report.get('error'))
+        self.assertEqual(report['result'], 'READY')
+        self.assertEqual(writes, [['/fake/rf', '192.0.2.16'], ['/fake/rf', '192.0.2.18'],
+                                  ['/fake/rm', '192.0.2.30', 'up'], ['/fake/rm', '192.0.2.30', 'low'],
+                                  ['/fake/rf', '192.0.2.30']])
+        self.assertEqual([c.args[0] for c in calls], [['/fake/init', '192.0.2.30', 'both']])
+        self.assertIn(unittest.mock.call(5), sleeps)  # the pause after each mezzanine request
+        self.assertEqual([r['fpga'] for r in report['reconfig']['requests']], ['base', 'base', 'up', 'low', 'base'])
+        for key in ('root_back_seconds', 'links_back_after_root_seconds', 'boards_back_seconds', 'links_back_seconds'):
+            self.assertIsNotNone(report['reconfig'][key])
+
+    def test_root_hbf_on_refuses_before_any_request(self):
+        rc, writes, calls, _, report = self.run_case(hbf=1)
+        self.assertEqual(rc, 2)
+        self.assertEqual(writes, [])
+        self.assertIn('HBF', report['error'])
+
+    def test_board_that_does_not_answer_refuses_before_any_request(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'inspect', side_effect=RuntimeError('unusable register response')), \
+                patch.object(m, 'reconfig_write') as write:
+            rc = m.main(SETUP + ['reconfig', '--reader', '/fake/reader', '--out', d + '/r'] + self.TOOLS)
+        self.assertEqual(rc, 2)
+        write.assert_not_called()
+
+    def test_bus_error_stops(self):
+        def write(command):
+            if command[-1] == 'low':
+                raise RuntimeError('bus error on the reconfiguration request (the bus controller is stuck; a power cycle is needed)')
+        rc, writes, calls, _, report = self.run_case(write=write)
+        self.assertEqual(rc, 2)
+        self.assertIn('power cycle', report['error'])
+        self.assertEqual(writes[-1], ['/fake/rm', '192.0.2.30', 'low'])  # nothing after the failing request
+        self.assertEqual(calls, [])  # no initialize
+
+    def test_root_not_back_stops(self):
+        rc, writes, calls, _, report = self.run_case(identity=lambda ip: 0, extra=['--reconfig-wait', '0'])
+        self.assertEqual(rc, 2)
+        self.assertEqual(writes, [['/fake/rf', '192.0.2.16']])
+        self.assertIn('root firmware identity not back', report['error'])
+
+    def test_tools_required(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc = m.main(SETUP + ['reconfig', '--reader', '/fake/reader', '--initialize', '/fake/init', '--out', d + '/r'])
+            self.assertEqual(rc, 2)
+            rc = m.main(SETUP + ['prepare', '--reader', '/fake/reader', '--out', d + '/p'] + self.TOOLS)
+            self.assertEqual(rc, 2)
+
+    def test_reconfig_write_reports_bus_error(self):
+        done = unittest.mock.Mock(returncode=0, stdout='#E UDPRBCP::DoRBCP Detected bus error\n', stderr='')
+        with patch.object(m.subprocess, 'run', return_value=done):
+            with self.assertRaisesRegex(RuntimeError, 'power cycle'):
+                m.reconfig_write(['/fake/rf', '192.0.2.31'], [])
+        timeout = unittest.mock.Mock(returncode=0, stdout='***** Timeout ! *****\n#E: [FPGAModule::WriteModule() Write error\n', stderr='')
+        with patch.object(m.subprocess, 'run', return_value=timeout):
+            self.assertIn('Timeout', m.reconfig_write(['/fake/rf', '192.0.2.30'], []))  # the board is reloading
 
 
 class OutputTests(unittest.TestCase):
