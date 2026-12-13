@@ -312,3 +312,32 @@ Resuming delivery does not rearm tracking. A disconnected receiver leaves the la
 connection can hold the writer lock until it closes. Configure the session
 server with E16_SOURCE=export and E16_STATUS_FILE pointing to the received
 status.json. Never run both publishers against the same file.
+
+### Keep the SSH sender running with user cron
+
+Put `cron_sender.py`, `e16_status.py` and `redis_lite.py` from
+`nestdaq/lib` in a private directory on the authorized producer. Use Linux,
+Python 3.8 or later, user cron and a noninteractive SSH key. Verify the
+host key and manual transfer first. Stop any manually started stream.
+Place a private `sender.json` next to the scripts with the following fields.
+
+- `host` is the short local host name and `uid` is the numeric sender UID.
+- `destination` is the SSH account and host in user@host form. The key
+  path is `~/.ssh/e16-status`. No password prompts or SSH agent are required
+  if the dedicated key is usable without an agent.
+- `redis` maps the six Redis environment variables above to strings.
+  Include optional timing settings only after checking the source.
+
+Run `python3 cron_sender.py install` as the producer user. The installer
+adds one marked entry, preserving unrelated entries. Avoid concurrent
+crontab edits. Each minute a tick attempts a nonblocking exclusive flock
+in a private host-local directory under /tmp. One supervisor holds the lock
+for the full stream lifetime. If either side exits the supervisor stops
+the other side. The next minute retries. Missing samples may still disarm
+automatic tracking. A locked supervisor does not prove fresh data.
+
+Use `python3 cron_sender.py status` to inspect the lock, cron entry and
+log location. Verify arrival separately on the receiver. Run
+`python3 cron_sender.py remove` to remove the marked entry and signal
+the managed stream to stop. Keep the directory in place until it stops.
+The manager never starts the controller or enables automatic tracking.
