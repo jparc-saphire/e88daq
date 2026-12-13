@@ -21,14 +21,11 @@ the TimeFrameBuilder skips the side output when the filter cannot take a time fr
 run<NNNNNN>_ps.dat. One side-output filter per session. The filter reads <output>/run-settings.txt at every RUN
 ("kind sc|prescale|off", "prescale N"), so its kind and N can be changed between runs (the session page does this);
 the files keep the suffix of the session and the summary of each run records the kind and N used.
---analyzer-http ADDR:PORT runs the online analyzer (nda-replay --follow) on the run file being written and serves its
-histograms there (THttpServer / JSROOT). It reads the file only, so it cannot slow the DAQ down; a new run file (a new
-run number at RUN) gets a new analyzer, and the last one keeps serving until the next run or the end of the session.
+--analyzer-http ADDR:PORT serves live, sampled histograms with nda-online-monitor in either recording mode.
+--dqm-bind exports the same independent monitor stream to a remote monitor instead.
 --no-file writes no run file: no FileSink is started and the TimeFrameBuilder discards every time frame it cannot send
 (--discard-output true). Its error line for every discarded time frame is counted and left out of TimeFrameBuilder.log
 (one summary line per minute instead). Side-output filters are skipped (they write files).
-With --analyzer-http the online analyzer then reads the "dqm" side output of the TimeFrameBuilder directly
-(nda-online-monitor, best effort: the TimeFrameBuilder sends only when the analyzer can take a time frame).
 --analyzer-memory-gb G limits the address space of the online analyzer (default 64 GiB, 0: none; no core dump): when it is
 reached the analyzer alone stops instead of the kernel's out-of-memory killer choosing a victim on the host.
 A live run must start from a tagged checkout with no local changes (nestdaq/lib/release_info.py); --allow-untagged starts it
@@ -45,7 +42,7 @@ import yaml
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'nestdaq/lib'))
 from run_storage import output_path
-from online_analyzer import RunFileFollower, analyzer_command, parse_http, port_free
+from online_analyzer import parse_http, port_free
 import run_settings
 import release_info
 import runrecord
@@ -73,6 +70,8 @@ def endpoint_fields(svc,ch,typ,method,out_buffer=0):
     about 1 s of time frames): a FileSink that waits for its disk for a few seconds then does not stop the
     TimeFrameBuilder, and through it the sources, which cannot all fall behind by the same amount."""
     fields=['type',typ,'method',method,'autoSubChannel','false','waitForPeerConnection','false']
+    if (svc,ch) in (('TimeFrameBuilder','monitor'),('OnlineMonitor','in')):
+        fields+=['sndBufSize','4','rcvBufSize','4']
     if out_buffer and (svc,ch) in (('TimeFrameBuilder','out'),('FileSink','in')):
         fields+=['sndBufSize',str(out_buffer),'rcvBufSize',str(out_buffer)]
     return fields
@@ -204,7 +203,7 @@ def main():
     p.add_argument('--e88-param',type=Path,help='E88 parameter index for the SC filter (required with --sc-filter-prescale)')
     p.add_argument('--filter-kind',choices=['sc','sc-mrpc','sc-mrpc-pairs','e16-sc','b2tt-sc','trigger'],default='sc',help='kind of the filter given by --sc-filter-prescale at the start (the session page can change it between runs); the output files are named after it unless it is sc')
     p.add_argument('--filter-workers',type=int,default=1,metavar='N',help='run N filter devices side by side on the dqm output, each with its own output files (_w1 ... _wN) and its own unbiased prescale; one filter handles about 0.3 GB/s of the sc-mrpc kinds')
-    p.add_argument('--filter-without-file',action='store_true',help='with --no-file keep the side-output filter (its files are then the only output of the run); the dqm output is not available to a monitor then')
+    p.add_argument('--filter-without-file',action='store_true',help='with --no-file keep the side-output filter (its files are then the only output of the run)')
     p.add_argument('--initial-filter-settings',metavar='KIND:N',help='kind and prescale factor written to run-settings.txt at the start (the settings of the previous session); the device starts as given by --sc-filter-prescale or --prescale-filter, and reads this file at every RUN. Ignored, with a warning, when the session has no filter or the kind needs parameters (--e88-param) that are not given')
     p.add_argument('--filter-sc-pair-window',type=float,metavar='NS',help='SC filter kinds: max |t(up) - t(down)| of an SC pair [ns], given to the filter device as --window (default: sc_pair_window of the E88 settings)')
     p.add_argument('--filter-mrpc-pair-window',type=float,metavar='NS',help='sc-mrpc kinds: max |t(up) - t(down)| of an MRPC pair [ns], given as --mrpc-window (default: mrpc_pair_window of the E88 settings)')
@@ -215,13 +214,13 @@ def main():
     p.add_argument('--filter-b2tt-records',type=int,metavar='N',help='b2tt-sc kind: B2TT records of the sliding lower edge in each filter device, given as --b2tt-records (default: b2tt_records of the E88 settings)')
     p.add_argument('--prescale-filter',type=int,metavar='N',help='run the plain prescale filter on the dqm output: keep 1 of N time frames (N >= 1), run<NNNNNN>_ps.dat')
     p.add_argument('--sc-filter-exe',type=Path,default=ROOT/'build/online-filter/bin/e88-sc-filter-device',help='filter device executable (both kinds)')
-    p.add_argument('--analyzer-http',metavar='ADDR:PORT',help='run the online analyzer on the run file and serve its histograms here (for example 127.0.0.1:18090); uses --e88-param when given')
-    p.add_argument('--analyzer-exe',type=Path,default=ROOT/'build/online-analyzer/bin/nda-replay',help='online analyzer executable (nda-replay)')
-    p.add_argument('--monitor-exe',type=Path,default=ROOT/'build/online-analyzer/bin/nda-online-monitor',help='online analyzer device for --no-file (nda-online-monitor)')
+    p.add_argument('--analyzer-http',metavar='ADDR:PORT',help='run the live monitor and serve its histograms here; uses --e88-param when given')
+    p.add_argument('--monitor-exe',type=Path,default=ROOT/'build/online-analyzer/bin/nda-online-monitor',help='live analyzer device (nda-online-monitor)')
     p.add_argument('--tfb-out-buffer',type=int,default=TFB_OUT_BUFFER,metavar='N',help=f'messages queued between the TimeFrameBuilder and the FileSink on each side (default {TFB_OUT_BUFFER}, about 5 s of time frames; 0: the FairMQ default of 1000), so that a FileSink waiting for its disk for a few seconds does not stop the sources')
     p.add_argument('--analyzer-memory-gb',type=float,default=ANALYZER_MEMORY_GB,help='address-space limit of the online analyzer in GiB (0: none); when it is reached only the analyzer stops')
-    p.add_argument('--dqm-bind',metavar='IPV4:PORT',help='with --no-file: the dqm side output is bound at tcp://IPV4:PORT for an online monitor on another host to connect to (no monitor is started here; not with --analyzer-http; ignored without --no-file, so the same command serves both kinds of run)')
-    p.add_argument('--no-file',action='store_true',help='write no run file (no FileSink); with --analyzer-http the analyzer reads the dqm side output')
+    p.add_argument('--dqm-bind',metavar='IPV4:PORT',help='export sampled live frames to a remote monitor in either recording mode')
+    p.add_argument('--monitor-prescale',type=int,default=32,metavar='N',help='offer one in N built frames to the live monitor (default 32)')
+    p.add_argument('--no-file',action='store_true',help='write no run file (no FileSink); with --analyzer-http the analyzer reads sampled frames')
     p.add_argument('--allow-untagged',action='store_true',help='live: start although the checkout is not a clean tag (a test); recorded in the run list entries')
     p.add_argument('--preflight',type=Path,help='board status JSON read before the session (daqctl.py writes it); copied into the run list snapshot')
     p.add_argument('--hul-state',type=Path,help='directory of last-register.json and last-nimio.json written by hul/trigger/trgctl.py --state-dir')
@@ -256,14 +255,11 @@ def main():
     if a.filter_without_file and not a.no_file:
         print('#W: --filter-without-file is used only with --no-file; ignored for this run',file=sys.stderr,flush=True);a.filter_without_file=False
     if a.no_file and sc_filter and not a.filter_without_file:
-        # The filters write files of their own and use the dqm output that the analyzer takes in this mode.
+        # The filters write files of their own unless skipped here.
         skipped_filter='--sc-filter-prescale' if a.sc_filter_prescale is not None else '--prescale-filter'
         sc_filter=False
     if a.filter_without_file and a.no_file:
         if not sc_filter:p.error('--filter-without-file needs --sc-filter-prescale or --prescale-filter')
-        if a.analyzer_http:p.error('--filter-without-file and --analyzer-http are exclusive: the filter takes the dqm output')
-        if a.dqm_bind:
-            print('#W: --dqm-bind is ignored with --filter-without-file: the filter takes the dqm output',file=sys.stderr,flush=True);a.dqm_bind=None
     if sc_filter:
         kind,suffix,factor=(a.filter_kind,a.filter_kind,a.sc_filter_prescale) if a.sc_filter_prescale is not None else ('prescale','ps',a.prescale_filter)
         suffixes=[suffix] if a.filter_workers==1 else [f'{suffix}-w{i+1}' for i in range(a.filter_workers)]
@@ -275,9 +271,7 @@ def main():
             stem=data_file.parent/f'run{a.run_number:06d}_{sfx}'
             for x in [stem.with_suffix('.dat'),Path(f'{stem}.marks.tsv'),Path(f'{stem}.summary.json')]:
                 if x.exists():p.error(f'refusing existing filter output: {x}')
-    if a.dqm_bind:
-        if not a.no_file:
-            print('#W: --dqm-bind is used only with --no-file; ignored for this run',file=sys.stderr,flush=True);a.dqm_bind=None
+    if not 1<=a.monitor_prescale<=2147483647:p.error('--monitor-prescale must be a positive 32-bit integer')
     if a.dqm_bind:
         if a.analyzer_http:p.error('--dqm-bind and --analyzer-http are exclusive: the monitor of --dqm-bind runs elsewhere')
         host,_,port=a.dqm_bind.rpartition(':')
@@ -286,7 +280,7 @@ def main():
     if a.analyzer_http:
         try:parse_http(a.analyzer_http)
         except ValueError as exc:p.error(str(exc))
-        exe=a.monitor_exe if a.no_file else a.analyzer_exe
+        exe=a.monitor_exe
         if not exe.is_file():p.error(f'online analyzer not built: {exe}')
         if a.e88_param and not a.e88_param.is_file():p.error(f'no parameter index: {a.e88_param}')
     a.output.mkdir(parents=True,exist_ok=bool(a.replay and not a.data_dir))
@@ -343,23 +337,12 @@ def main():
         except Exception as exc:
             event['error']=str(exc);raise
     started=time.time()
-    follower=None;analyzer_logs=[];monitor=False
-    if a.analyzer_http and a.no_file:
-        # Best effort on the dqm output; skipped (and recorded) when the port is taken, the DAQ starts anyway.
+    monitor=False
+    if a.analyzer_http:
         monitor=port_free(a.analyzer_http)
-        report['online_analyzer']={'http':a.analyzer_http,'input':'dqm','executable':str(a.monitor_exe.resolve()),'e88_param':str(a.e88_param.resolve()) if a.e88_param else None}
+        report['online_analyzer']={'http':a.analyzer_http,'input':'monitor','prescale':a.monitor_prescale,'executable':str(a.monitor_exe.resolve()),'e88_param':str(a.e88_param.resolve()) if a.e88_param else None}
         if not monitor:report['online_analyzer']['error']='analyzer port in use; not started'
-    elif a.analyzer_http:
-        fems=[str(setup['data_sources'][role]['endpoint']) for role in roles.values()]
-        param=a.e88_param.resolve() if a.e88_param else None
-        def spawn(command,log_path):
-            log=open(log_path,'a');analyzer_logs.append(log)
-            # Lower priority than the DAQ processes; the analyzer may fall behind, the DAQ must not.
-            return subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=env,cwd=ROOT,preexec_fn=analyzer_limits(a.analyzer_memory_gb))
-        follower=RunFileFollower(data_file.parent,started,
-            lambda f,use_param:analyzer_command(a.analyzer_exe.resolve(),f,a.analyzer_http,param if use_param else None,fems),
-            spawn,lambda:port_free(a.analyzer_http),a.output,with_param=param is not None)
-        report['online_analyzer']={'http':a.analyzer_http,'executable':str(a.analyzer_exe.resolve()),'e88_param':str(param) if param else None,'runs':follower.records}
+    sampling=['--monitor-prescale',str(a.monitor_prescale)] if monitor or a.dqm_bind else []
     with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
     redisconf=a.output/'redis.conf'
     redisconf.write_text(f'bind 127.0.0.1\nport {port}\nprotected-mode yes\nsave ""\nappendonly no\ndir {a.output}\n')
@@ -386,13 +369,15 @@ def main():
         links=[]
         if not a.no_file:
             endpoints.append(('FileSink','in','pull','connect'));links.append(('TimeFrameBuilder','out','FileSink','in'))
+        if sampling:
+            endpoints.append(('TimeFrameBuilder','monitor','push','bind'))
         if monitor:
-            endpoints+=[('TimeFrameBuilder','dqm','push','bind'),('OnlineMonitor','in','pull','connect')]
-            links.append(('TimeFrameBuilder','dqm','OnlineMonitor','in'))
+            endpoints.append(('OnlineMonitor','in','pull','connect'))
+            links.append(('TimeFrameBuilder','monitor','OnlineMonitor','in'))
         if a.dqm_bind:
-            endpoints.append(('TimeFrameBuilder','dqm','push','bind'))
-            report['dqm_external']={'bind':f'tcp://{a.dqm_bind}','relay':'fairmq-proxy (DqmRelay.log): dqm of the TimeFrameBuilder (same-host ipc) -> this address',
-                                    'note':'a monitor on another host connects to this address; the TimeFrameBuilder skips the output when its receiver is full'}
+            report['dqm_external']={'bind':f'tcp://{a.dqm_bind}','prescale':a.monitor_prescale,
+                                    'relay':'fairmq-proxy (DqmRelay.log): dedicated monitor output over IPC',
+                                    'note':'sampled frames only; a full monitor queue drops copies'}
         if sc_filter:
             # Side output: TimeFrameBuilder dqm -> ScFilter -> FilterSink (run<NNNNNN>_sc.dat or _ps.dat).
             endpoints.append(('TimeFrameBuilder','dqm','push','bind'))
@@ -430,15 +415,15 @@ def main():
             if a.e88_param:margs+=['--e88-param',a.e88_param.resolve()]
             launch('OnlineMonitor',command('OnlineMonitor',a.monitor_exe.resolve(),margs),preexec=analyzer_limits(a.analyzer_memory_gb))
         if a.dqm_bind:
-            # A plain FairMQ proxy outside the topology: the dqm output of the TimeFrameBuilder is bound at an ipc address that follows from
+            # A plain FairMQ proxy outside the topology: the monitor output of the TimeFrameBuilder is bound at an ipc address that follows from
             # the device id; the proxy pulls from it and pushes to the TCP address the remote monitor connects to. Best effort: if it
             # dies, only the remote monitor is lost.
             launch('DqmRelay',[a.prefix/'bin/fairmq-proxy','--id',f'DqmRelay-{tag}','--control','static','--transport','zeromq','--color','0','--severity','info',
                                '--in-channel','data-in','--out-channel','data-out','--channel-config',
-                               f'name=data-in,type=pull,method=connect,address=ipc://@/tmp/nestdaq//TimeFrameBuilder/TimeFrameBuilder-{tag}/dqm[0],rcvBufSize=4',
+                               f'name=data-in,type=pull,method=connect,address=ipc://@/tmp/nestdaq//TimeFrameBuilder/TimeFrameBuilder-{tag}/monitor[0],rcvBufSize=4',
                                f'name=data-out,type=push,method=bind,address=tcp://{a.dqm_bind},sndBufSize=4'])
         for group in ['TimeFrameBuilder',f'TimeFrameBuilder-{tag}']:r('HSET','parameters:'+group,'metrics-uri',f'tcp://127.0.0.1:{port}/0',db=2)
-        launch('TimeFrameBuilder',command('TimeFrameBuilder',a.prefix/'bin/TimeFrameBuilder',['--in-chan-name','in','--out-chan-name','out','--buffer-timeout',str(TFB_BUFFER_TIMEOUT_MS),'--buffer-depth-limit','10000','--output-incomplete-tf','true','--discard-output','true' if a.no_file else 'false']),drop=(DISCARD_LINE,*FLOOD_LINES) if a.no_file else FLOOD_LINES)
+        launch('TimeFrameBuilder',command('TimeFrameBuilder',a.prefix/'bin/TimeFrameBuilder',[*sampling,'--in-chan-name','in','--out-chan-name','out','--buffer-timeout',str(TFB_BUFFER_TIMEOUT_MS),'--buffer-depth-limit','10000','--output-incomplete-tf','true','--discard-output','true' if a.no_file else 'false']),drop=(DISCARD_LINE,*FLOOD_LINES) if a.no_file else FLOOD_LINES)
         for index,(svc,role) in enumerate(roles.items()):
             b=setup['data_sources'][role];report['sources'][svc]={'endpoint':b['endpoint'],'serial':b['serial'],'tdc_type':b['tdc_type_label']}
             if a.replay:
@@ -455,11 +440,7 @@ def main():
                 # Devices started with --id do not publish their presence key; webctl lists instances and
                 # connecting devices find their peers through it, so the launcher keeps it alive.
                 for svc in devices:r('SETEX',f'daq_service:{svc}:{svc}-{tag}:presence',120,'owned-launcher-placeholder')
-            def current_run():
-                try:return int(r('GET','run_info:run_number'))
-                except (subprocess.CalledProcessError,ValueError):return None
-            analyzer_poll=(lambda:follower.poll(current_run())) if follower else (lambda:None)
-            run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_presence,analyzer_poll,optional)
+            run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_presence,optional)
             return
         for cmd,target in [('INIT DEVICE','INITIALIZED'),('BIND','BOUND'),('CONNECT','DEVICE READY'),('INIT TASK','READY')]:drive(cmd,target)
         tftext=(a.output/'TimeFrameBuilder.log').read_text(errors='replace')
@@ -478,7 +459,6 @@ def main():
                 if procs[key].poll() is not None:
                     if key in optional:report.setdefault('optional_exits',{})[key]=procs[key].returncode;continue
                     raise RuntimeError(f'{key} exited during capture')
-            if follower:follower.poll(a.run_number)
             time.sleep(.2)
         if a.set_hbfstate:
             hbf_off_attempted=True;hbf('off');time.sleep(1)
@@ -506,10 +486,6 @@ def main():
         elif hbf_attempted and not hbf_off_attempted:
             try:hbf_off_attempted=True;hbf('off')
             except Exception as exc:report['hbf_restore_error']=str(exc)
-        if follower:
-            try:follower.close()
-            except Exception as exc:report['online_analyzer']['close_error']=str(exc)
-            for log in analyzer_logs:log.close()
         # Only Popen objects created by this process; no process-name signalling.
         for key,proc in reversed(list(procs.items())):
             if proc.poll() is None:
@@ -532,7 +508,7 @@ def main():
                     except ValueError as exc:summaries[f.name]={'unreadable':str(exc)}
             report['side_filter_summaries']=summaries
         (a.output/'report.json').write_text(json.dumps(report,indent=2)+'\n')
-def run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_presence,analyzer_poll=lambda:None,optional=()):
+def run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_presence,optional=()):
     """Start daq-webctl with the HBF hooks and wait until the devices end or a signal arrives."""
     hook=[sys.executable,str(ROOT/'nestdaq/scripts/webctl-hook.py')]
     opts=['--output',str(a.output),'--redis-port',str(port),'--inputs',*([] if a.replay else inputs)]
@@ -565,8 +541,6 @@ def run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_pre
                 procs['webctl']=subprocess.Popen([str(x) for x in command],stdout=logs['webctl'],stderr=subprocess.STDOUT,env=env,cwd=ROOT)
                 print(f'WEBCTL: restarted after exit code {restarts[-1]["returncode"]}',flush=True)
             if time.monotonic()-last>30:keep_presence();last=time.monotonic()
-            try:analyzer_poll()
-            except Exception as exc:report.setdefault('online_analyzer_errors',[]).append(str(exc))
             time.sleep(.5)
         report['status']='WEBCTL_SESSION_ENDED'
     except KeyboardInterrupt as exc:

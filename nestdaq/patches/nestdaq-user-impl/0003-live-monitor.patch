@@ -1,0 +1,54 @@
+--- a/TimeFrameBuilder.h
++++ b/TimeFrameBuilder.h
+@@ -63,4 +63,7 @@
+     int fNumDestination   {0};
+     uint32_t fDirection   {0}; // used to determine the sub-socket index
++    uint32_t fMonitorPrescale {0};
++    uint64_t fMonitorFrames {0};
++    uint64_t fMonitorDrops {0};
+     uint32_t fDecimationFactor {0};
+     uint32_t fDecimationOffset {0};
+--- a/TimeFrameBuilder.cxx
++++ b/TimeFrameBuilder.cxx
+@@ -37,4 +37,5 @@
+     (opt::DecimatorChannelName.data(), bpo::value<std::string>()->default_value("decimator"), "Name of the decimated output channel")
+     (opt::PollTimeout.data(),          bpo::value<std::string>()->default_value("0"),         "Timeout (in msec) of polling")
++    ("monitor-prescale", bpo::value<std::string>()->default_value("0"), "Copy one in N built frames to the monitor channel (0 disables)")
+     (opt::DecimationFactor.data(),     bpo::value<std::string>()->default_value("0"),         "Decimation factor for decimated output channel")
+     (opt::DecimationOffset.data(),     bpo::value<std::string>()->default_value("0"),         "Decimation offset for decimated output channel")
+@@ -315,4 +316,12 @@
+     fair::mq::Parts& outParts)
+ {
++
++    // Separate from the filter's PUSH socket. Count built frames even in discard mode.
++    if (fMonitorPrescale && fMonitorFrames++ % fMonitorPrescale == 0) {
++        auto sample = MessageUtil::Copy(*this, outParts);
++        if (Send(sample, "monitor", 0, 0) < 0) {
++            ++fMonitorDrops;
++        }
++    }
+
+     // for DQM
+@@ -592,4 +601,7 @@
+     fNumDestination = GetNumSubChannels(fOutputChannelName);
+     fPollTimeoutMS  = std::stoi(fConfig->GetProperty<std::string>(opt::PollTimeout.data()));
++    if (fChannels.count("monitor")) {
++        fMonitorPrescale = std::stoul(fConfig->GetProperty<std::string>("monitor-prescale"));
++    }
+     fDecimationFactor = std::stoi(fConfig->GetProperty<std::string>(opt::DecimationFactor.data()));
+     fDecimationOffset = std::stoi(fConfig->GetProperty<std::string>(opt::DecimationOffset.data()));
+@@ -626,4 +638,8 @@
+ void TimeFrameBuilder::PostRun()
+ {
++    if (fMonitorPrescale) {
++        LOG(info) << "Monitor built=" << fMonitorFrames << " prescale=" << fMonitorPrescale
++                  << " skipped sends=" << fMonitorDrops;
++    }
+     fTFBuffer.clear();
+     fArrivalOrder.clear();
+@@ -657,4 +673,5 @@
+ {
+     fDirection    = 0;
++    fMonitorFrames = fMonitorDrops = 0;
+     fNumSend = 0;
+ }

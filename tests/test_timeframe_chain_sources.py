@@ -33,6 +33,12 @@ class EndpointFieldTests(unittest.TestCase):
             self.assertEqual(m.endpoint_fields(svc, ch, 'push', 'bind', 10000), base)
         self.assertEqual(m.endpoint_fields('TimeFrameBuilder', 'out', 'push', 'bind', 0), base)   # FairMQ default
 
+    def test_live_monitor_has_its_own_short_queue_in_both_modes(self):
+        for depth in (0,10000):
+            for svc,ch in [('TimeFrameBuilder','monitor'),('OnlineMonitor','in')]:
+                self.assertEqual(m.endpoint_fields(svc,ch,'push','bind',depth)[-4:],
+                                 ['sndBufSize','4','rcvBufSize','4'])
+
     def test_default_is_about_five_seconds(self):
         self.assertEqual(m.TFB_OUT_BUFFER, 10000)
 

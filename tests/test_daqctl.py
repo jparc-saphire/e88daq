@@ -286,6 +286,12 @@ class WebctlTests(unittest.TestCase):
     def test_dqm_bind_passed_to_timeframe_chain(self):
         cmd=self.run_with(['--webctl','127.0.0.1:8080','--no-file','--dqm-bind','192.0.2.5:5601'])
         self.assertEqual(cmd[cmd.index('--dqm-bind')+1],'192.0.2.5:5601');self.assertIn('--no-file',cmd)
+    def test_sampled_monitor_with_recording_and_filter(self):
+        cmd=self.run_with(['--dqm-bind','192.0.2.5:5601','--monitor-prescale','17','--prescale-filter','10'])
+        self.assertNotIn('--no-file',cmd)
+        for key,value in [('--monitor-prescale','17'),('--prescale-filter','10'),('--dqm-bind','192.0.2.5:5601')]:
+            self.assertEqual(cmd[cmd.index(key)+1],value)
+
     def test_dqm_bind_rejected_with_analyzer_or_outside_timeframe_run(self):
         for extra,builder in ((['--analyzer-http','127.0.0.1:18090'],'timeframe'),([],'separate-stf')):
             with tempfile.TemporaryDirectory() as d, patch.object(m,'inspect') as inspect:

@@ -47,14 +47,11 @@ wrappers that take the shared board-access lock.
   A timeframe run with no side-output filter (and without `--no-file`) still starts, but prints a warning and records it under `warnings` in the report:
   take data with at least `--prescale-filter N`.
   Build the filter first (`../online-filter/README.md`).
-- `run --analyzer-http 127.0.0.1:<port>` (timeframe run) also runs the online analyzer (`../online-analyzer`) and serves its
-  histograms there (ROOT THttpServer / JSROOT). It follows the run file being written (`nda-replay --follow`), so it never
-  slows the DAQ down; each new run file gets a new analyzer, and the last one keeps serving until the session ends.
-  `--e88-param` gives it the E88 parameters as well. Build the analyzer first (`../nestdaq/README.md`).
-- `run --no-file` (timeframe run) writes no run file: there is no FileSink, and the TimeFrameBuilder discards the time frames.
-  Side-output filters are skipped. With `--analyzer-http` the analyzer reads the data stream instead (the TimeFrameBuilder side
-  output, best effort: time frames the analyzer cannot take in time are skipped for it). The result is `NO_FILE`.
-  `--dqm-bind IPV4:PORT` (timeframe run, with `--no-file`) sends the data stream to an online monitor on another host; see `../nestdaq/README.md`.
+- `run --analyzer-http ADDR:PORT` runs a local live monitor. Alternatively `--dqm-bind IPV4:PORT`
+  exports the sampled stream for a remote monitor. Both use a dedicated output with or without recording.
+  Set `--monitor-prescale N` to offer one in N frames (default 32). Rebuild TimeFrameBuilder first
+  and see [the chain documentation](../nestdaq/README.md) for sampling limits and setup.
+- `run --no-file` omits the main FileSink. Filters are skipped unless requested with `--filter-without-file`.
 - `session-server.py` serves a small page (loopback only, behind the password-protected proxy of the experiment portal) that
   starts such a `--webctl` session with an explicit run number and shows the result of the last one. A checkbox starts the
   session with `--no-file`. For the controller page of the running session it also answers `recording.json` (whether the session

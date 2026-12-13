@@ -21,3 +21,5 @@ checkout itself is not modified.
     messages, with a 200 ms pause before each, and dropped them whatever `--discard` said; the rest stayed in the queue,
     and since the devices stay up between the runs of a session, the next RUN wrote it at the start of the next run's
     file. The number of messages and bytes drained and written is logged.
+- `0003-live-monitor.patch` (TimeFrameBuilder) samples built frames before output or discard, independently
+  of the filter. The monitor channel uses a single zero-timeout send per sampled frame. Counters restart at RUN.

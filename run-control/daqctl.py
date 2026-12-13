@@ -144,7 +144,7 @@ def main(argv=None):
     ap.add_argument('--sc-filter-prescale', type=int, metavar='N', help='timeframe run: also write run<NNNNNN>_sc.dat with the SC coincidence filter on the side output; N: unbiased prescale (>= 1)')
     ap.add_argument('--e88-param', help='E88 parameter index for the SC filter (required with --sc-filter-prescale) and the online analyzer')
     ap.add_argument('--prescale-filter', type=int, metavar='N', help='timeframe run: also write run<NNNNNN>_ps.dat with 1 of N time frames (plain prescale on the side output)')
-    ap.add_argument('--analyzer-http', metavar='ADDR:PORT', help='timeframe run: run the online analyzer on the run file and serve its histograms here')
+    ap.add_argument('--analyzer-http', metavar='ADDR:PORT', help='timeframe run: run the sampled live monitor and serve its histograms here')
     ap.add_argument('--filter-kind', choices=['sc', 'sc-mrpc', 'sc-mrpc-pairs', 'e16-sc', 'b2tt-sc', 'trigger'], default='sc', help='timeframe run: kind of the side-output filter given by --sc-filter-prescale at the start')
     ap.add_argument('--filter-sc-pair-window', type=float, metavar='NS', help='timeframe run: SC pair window of the side-output filter [ns] (default: sc_pair_window of the E88 settings); see run-timeframe-chain.py')
     ap.add_argument('--filter-mrpc-pair-window', type=float, metavar='NS', help='timeframe run: MRPC pair window of the side-output filter [ns] (default: mrpc_pair_window of the E88 settings)')
@@ -156,7 +156,8 @@ def main(argv=None):
     ap.add_argument('--initial-filter-settings', metavar='KIND:N', help='timeframe run: kind and prescale factor the side-output filter starts with (the settings of the previous session; session-server adds it); see run-timeframe-chain.py')
     ap.add_argument('--filter-workers', type=int, default=1, help='timeframe run: number of filter devices side by side, each with its own output files')
     ap.add_argument('--filter-without-file', action='store_true', help='timeframe run, with --no-file: keep the side-output filter; its files are then the only output')
-    ap.add_argument('--dqm-bind', metavar='IPV4:PORT', help='timeframe run, with --no-file: bind the dqm side output here for an online monitor on another host (see run-timeframe-chain.py)')
+    ap.add_argument('--monitor-prescale', type=int, help='offer one in N frames to the live monitor (default 32)')
+    ap.add_argument('--dqm-bind', metavar='IPV4:PORT', help='timeframe run, bind the sampled live output here for an online monitor on another host (see run-timeframe-chain.py)')
     ap.add_argument('--no-file', action='store_true', help='timeframe run: write no run file (side-output filters are skipped; the online analyzer reads the data stream)')
     ap.add_argument('--allow-untagged', action='store_true', help='run: start although this checkout is not a clean tag (a test); recorded in the report and in the run list entries')
     ap.add_argument('--hul-trgctl', metavar='TRGCTL', help='run: path of hul/trigger/trgctl.py; reads the HUL trigger firmware version (read only) for the run list entries (needs HUL_TRIGGER_IP)')
@@ -211,6 +212,8 @@ def main(argv=None):
             raise ValueError('--no-file applies to the timeframe run only')
         if args.dqm_bind and (args.action != 'run' or args.builder != 'timeframe'):
             raise ValueError('--dqm-bind applies to the timeframe run only')
+        if args.monitor_prescale is not None and (not (args.dqm_bind or args.analyzer_http) or not 1 <= args.monitor_prescale <= 2147483647):
+            raise ValueError('--monitor-prescale requires a monitor and a positive 32-bit integer')
         if args.dqm_bind and args.analyzer_http:
             raise ValueError('--dqm-bind and --analyzer-http are exclusive')
         filter_windows = args.filter_sc_pair_window is not None or args.filter_mrpc_pair_window is not None or args.filter_sc_mrpc_window is not None or args.filter_e16_sc_window is not None or args.filter_b2tt_sc_gate is not None or args.filter_b2tt_slope is not None or args.filter_b2tt_records is not None
@@ -309,6 +312,8 @@ def main(argv=None):
                     cmd += ['--analyzer-http', args.analyzer_http]
                     if args.e88_param and args.sc_filter_prescale is None:
                         cmd += ['--e88-param', args.e88_param]
+                if args.monitor_prescale is not None:
+                    cmd += ['--monitor-prescale', str(args.monitor_prescale)]
                 if args.dqm_bind:
                     cmd += ['--dqm-bind', args.dqm_bind]
                 if args.filter_kind != 'sc':

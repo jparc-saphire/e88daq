@@ -99,29 +99,24 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     or the password-protected proxy of the experiment portal.
     `daq-webctl` aborts when a browser drops its WebSocket abruptly; it keeps no state of its own, so the launcher restarts it
     (recorded as `webctl_restarts` in `report.json`) and the devices and the run continue.
-  - `--analyzer-http ADDR:PORT` runs the online analyzer (`../online-analyzer`, `nda-replay --follow`) on the run file being
-    written and serves its histograms at that address. It only reads the file, at a lower priority than the DAQ processes, so it
-    cannot slow the DAQ down. A new run file (a new run number at RUN) gets a new analyzer; the last one keeps serving until the
-    next run or the end of the session. If it fails with the E88 parameters (`--e88-param`), it is restarted once without them.
-    A failing analyzer or a port in use is recorded in `online_analyzer` of `report.json` and never stops the run.
-    The analyzer is started with an address-space limit of 64 GiB (`--analyzer-memory-gb`, 0 for none) and without core dumps, so that
-    an analyzer whose memory keeps growing stops by itself instead of being chosen by the kernel's out-of-memory killer on the
-    whole host (a live analyzer once reached 350 GB in five hours of damaged data). This applies to `nda-replay` and to the
-    `--no-file` analyzer below.
-    The page refreshes the displayed histograms every few seconds (Monitoring) and has two buttons at the top: Reset clears the
-    histograms and counters, which then fill again from the next time frame, and Restart starts the analyzer again on the same run
-    file from its beginning (the page is unavailable for a few seconds; recorded in `online_analyzer` of `report.json`).
+  - Live monitoring works with or without a run file, including filter-only runs. Rebuild TimeFrameBuilder with
+    patch 0003 before using either option. Choose one of the following outputs.
+    - `--analyzer-http ADDR:PORT` starts `nda-online-monitor` locally with the session's initial run number.
+      It serves JSROOT while RUNNING. The launcher limits its address space to 64 GiB by default
+      (`--analyzer-memory-gb`, 0 disables the limit) and disables core dumps.
+    - `--dqm-bind IPV4:PORT` starts a FairMQ proxy (`DqmRelay.log`) from the dedicated monitor IPC socket to TCP.
+      Use a private interface. Any host that can reach it can receive the stream. Connect one remote
+      `nda-online-monitor` with `--control static --channel-config name=in,type=pull,method=connect,address=tcp://IPV4:PORT,rcvBufSize=4`.
+    - `--monitor-prescale N` offers the first built frame and every Nth frame thereafter (default 32).
+      Each copy gets one zero-timeout send, with short queues. The builder reports skipped sends at STOP.
+      Sampling and drops produce gaps and can bias rates and timing distributions. Check continuity on the recorded data.
+      The filter keeps its own dqm socket. Neither monitoring option reads the run file. Disable independent
+      file followers separately to avoid replay I/O. Use `nda-replay` explicitly for file analysis.
   - In every run the launcher also leaves the TimeFrameBuilder's debug lines for incomplete time frames (`#D Output incomplete TF`,
     `#D TFB Fail.`) out of `TimeFrameBuilder.log`: it counts them and writes one summary line per minute. Sources that lose heartbeat
     frames made these lines 5 GB in eight hours; the number of incomplete time frames stays in the online analyzer.
-  - `--dqm-bind IPV4:PORT` (with `--no-file`) lets an online monitor on another host see a run that writes no file: a plain FairMQ proxy
-    (`fairmq-proxy`, started by the launcher, `DqmRelay.log`) takes the `dqm` output of the TimeFrameBuilder from its same-host socket and pushes it to
-    `tcp://IPV4:PORT`; the monitor (`nda-online-monitor --control static --channel-config name=in,type=pull,method=connect,address=tcp://IPV4:PORT`)
-    connects to it. No monitor and no ROOT are needed on the DAQ host. The TimeFrameBuilder skips the output when the proxy cannot take it, so a slow
-    or absent monitor does not slow the DAQ down. Without `--no-file` the option is ignored, so one command line serves both kinds of run; it excludes
-    `--analyzer-http`. The port is open to every host that can reach the address: bind it to a private network.
   - `--filter-without-file` (with `--no-file` and a side-output filter) keeps the filter instead of skipping it: the filter's files are then the only output of the
-    run (no run file, no monitor: the filter takes the `dqm` output). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `trigger`;
+    run (the live monitor remains available). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `trigger`;
     the output files are named after it) and `--filter-workers N` runs N filter devices on the same `dqm` output, each with its own files (`_w1` ... `_wN`) and its own
     unbiased prescale (1 of N of the time frames it receives). One filter of the `sc-mrpc` kinds handles about 0.3 GB/s of time frames; the TimeFrameBuilder skips
     the time frames that no filter can take, so too few workers lose time frames (without a bias). Marks and summaries are written per worker.
@@ -129,10 +124,7 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     discards the time frames. Its error line for every discarded time frame (about 0.1 kB, some 0.7 GB per hour) is left out of
     `TimeFrameBuilder.log`: the launcher counts these lines, writes one summary line per minute, and records the total in
     `log_lines_left_out` of `report.json`. Side-output filters are skipped (recorded as
-    `side_filter_skipped`). With `--analyzer-http`, `nda-online-monitor` reads the `dqm` side output instead of a file: the
-    TimeFrameBuilder sends to it only when it can take a time frame, so it never holds the DAQ back. The device takes its run number
-    when it starts (the session's first run number), answers HTTP only while RUNNING, and may fail without stopping the session.
-    Its page has only the Reset button: the device is part of the chain and is not restarted from the page.
+    `side_filter_skipped`) unless explicitly retained.
   - Every invocation starts its own Redis on 127.0.0.1 (with the RedisTimeSeries module that TimeFrameBuilder needs for metrics)
     and stops only the processes it started.
 - `scripts/run-board-chain.sh` — one board: `AmQStrTdcSampler` → `STFBuilder` → `FileSink`.
@@ -152,12 +144,7 @@ cmake --build build/online-analyzer -j
 E88PARAM_DIR=<e88param> ctest --test-dir build/online-analyzer
 ```
 
-The analyzer of a session is the pinned build above; move the pin only between sessions. To try another analyzer version
-while a session runs, build it in a clone of your own (branch `dev` or a branch from it) and run it with
-`tools/analyzer-dev.py` of that clone: it only reads the run file, so it does not touch the DAQ or the analyzer of the
-session, and it can compare its results with those of the pinned build (see `online-analyzer/README.md`, "Developing next to
-a running DAQ"). The page of the session's analyzer has a Reset for one browser only, next to the Reset that clears the
-histograms for everybody.
+Select the monitor build between sessions. File replay on the same storage can compete with recording.
 
 ## Devices
 
