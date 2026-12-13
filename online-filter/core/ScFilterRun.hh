@@ -125,6 +125,7 @@ class ScFilterRun {
   bool BeginE16Sc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   bool BeginB2ttSc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   void JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::string& reasons);
+  void PruneScMrpc(const std::uint8_t* data);
   ScFilterOptions fOptions;
   Parameters fParams;
   ScPairConfig fConfig;

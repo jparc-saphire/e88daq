@@ -156,7 +156,8 @@ passes when `t(SC pair) - base` is in `--b2tt-sc-gate LO,HI`. The prediction of 
   lower edge within tens of ns from one spill to the next. It restarts after a gap between records longer than
   `--b2tt-reset-gap-s` (default 60 s; 0: never) and, with `--b2tt-reset-per-spill`, at every spill. Until `--b2tt-records` records
   have been seen since the start or a restart, the time frames are decided as `sc-mrpc-pairs` (marks reason `sc-mrpc`, pruned
-  output); after that by the gate (reason `b2tt-sc`, the time frame unchanged). The records of every time frame are read in both cases.
+  output); after that by the gate (reason `b2tt-sc`). In both cases the SC and MRPC hits without a partner are removed from the
+  output, as in `sc-mrpc-pairs`; the other hits and the records are kept. The records of every time frame are read in both cases.
 - Several filter devices side by side (`--filter-workers N`) each see about 1/N of the records and calibrate on their own. The
   lower edge needs a few hundred records per device; with 500 records and 10 devices the base is within -35..+110 ns of its
   value for 99% of the triggers.
@@ -167,7 +168,7 @@ passes when `t(SC pair) - base` is in `--b2tt-sc-gate LO,HI`. The prediction of 
   the `sc-mrpc` windows for the time frames before the calibration. The settings need `b2tt_data_type`.
 - The marks have the columns `b2tt_ready` (1: decided by the gate), `b2tt_records` and `b2tt_coincidences`. The summary adds the
   calibration options, `b2tt_ready_frames`, `b2tt_warmup_frames`, `b2tt_pass`, `b2tt_trigger_records`, `b2tt_predicted`,
-  `b2tt_coincidences`, `b2tt_resets`, and the `sc-mrpc-pairs` fields of the warm-up. Output suffix `_b2tt-sc`.
+  `b2tt_coincidences`, `b2tt_resets`, and the `sc-mrpc-pairs` fields (`pruned_*` count the frames of both kinds). Output suffix `_b2tt-sc`.
 
 ```bash
 build/online-filter/bin/e88-sc-filter --kind b2tt-sc --input run000123.dat --output run000123_b2tt-sc.dat --prescale 100 \
