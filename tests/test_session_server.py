@@ -106,6 +106,64 @@ class PrepareTests(unittest.TestCase):
                 s.prepare()
 
 
+class ReconfigTests(unittest.TestCase):
+    REPORT = {'action': 'reconfig', 'result': 'READY', 'reconfig': {'requests': [{}] * 5},
+              'boards': {'root': {'ready': True}, 'receiver': {'ready': True}, 'hrtdc30': {'ready': True}}}
+
+    def sessions(self, d, reconfig, prepare='true'):
+        env = {'SESSION_OUT_BASE': f'{d}/out', 'SESSION_DATA_DIR': d, 'SESSION_WEBCTL': '127.0.0.1:1',
+               'SESSION_COMMAND': 'sleep 30', 'SESSION_PREPARE_COMMAND': prepare}
+        if reconfig is not None:
+            env['SESSION_RECONFIG_COMMAND'] = reconfig
+        return m.Sessions(env, None)
+
+    def test_reconfig_runs_and_excludes_everything_else(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'busy_processes', return_value=[]), \
+                patch.object(m, 'listening', return_value=False):
+            report = json.dumps(self.REPORT).replace("'", "'\\''")
+            s = self.sessions(d, f"sleep 0.3; mkdir -p {{out}}; echo '{report}' > {{out}}/report.json")
+            before = s.page_state()['signature']
+            proc = s.reconfig()
+            self.assertNotEqual(s.page_state()['signature'], before)  # the page reloads
+            self.assertTrue(s.reconfig_state()['running'])
+            self.assertIn('Reconfiguring the AMANEQ boards', m.render(s))
+            for action in (s.reconfig, s.prepare, lambda: s.start(5)):
+                with self.assertRaisesRegex(ValueError, 'reconfiguring'):
+                    action()
+            proc.wait()
+            time.sleep(0.2)
+            st = s.reconfig_state()
+            self.assertFalse(st['running'])
+            self.assertEqual(st['report'], {'result': 'READY', 'error': None, 'not_ready': [], 'boards': 3, 'requests': 5})
+            self.assertTrue(st['out'].endswith('-reconfig'))
+            page = m.render(s)
+            self.assertIn('action="reconfig"', page)
+            self.assertIn('onsubmit="return confirm(', page)
+            self.assertIn('Last reconfiguration', page)
+            rows = [json.loads(x) for x in (pathlib.Path(d) / 'out' / 'sessions.jsonl').read_text().splitlines()]
+            self.assertEqual(rows[-1]['action'], 'reconfig')
+
+    def test_refused_while_preparing(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'busy_processes', return_value=[]), \
+                patch.object(m, 'listening', return_value=False):
+            s = self.sessions(d, 'true', prepare='sleep 0.5')
+            proc = s.prepare()
+            with self.assertRaisesRegex(ValueError, 'preparing'):
+                s.reconfig()
+            proc.wait()
+
+    def test_no_button_without_command(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'listening', return_value=False):
+            s = self.sessions(d, None)
+            self.assertNotIn('action="reconfig"', m.render(s))
+            with self.assertRaisesRegex(ValueError, 'SESSION_RECONFIG_COMMAND'):
+                s.reconfig()
+
+    def test_reconfig_tools_count_as_board_processes(self):
+        self.assertTrue(m.BUSY.search('/opt/hul-common-lib/install/bin/reconfig_fpga 192.0.2.16'))
+        self.assertTrue(m.BUSY.search('/opt/amaneq-soft/install/StrHRTDC/bin/reconfig_mzn 192.0.2.30 up'))
+
+
 class ControllerApiTests(unittest.TestCase):
     def session(self, d, no_file=False, with_settings=True):
         env = {'SESSION_OUT_BASE': f'{d}/out', 'SESSION_DATA_DIR': f'{d}/data', 'SESSION_WEBCTL': '127.0.0.1:1',

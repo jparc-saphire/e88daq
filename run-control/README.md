@@ -87,6 +87,9 @@ wrappers that take the shared board-access lock.
   When no session is running, the **Prepare boards** button runs `SESSION_PREPARE_COMMAND` (normally `daqctl.py prepare`) with
   the same checks, in a new `<date>-prepare` directory, and shows its result and the boards that are not READY (also as
   `prepare.json`). No session can start while it runs. Without `SESSION_PREPARE_COMMAND` the button is not shown.
+  The **Reconfigure all AMANEQ boards** button runs `SESSION_RECONFIG_COMMAND` (normally `daqctl.py reconfig`) the same way,
+  in a `<date>-reconfig` directory, after a confirmation dialog, and shows its result (also as `reconfig.json`). Sessions,
+  Prepare boards and the reconfiguration exclude each other. Without `SESSION_RECONFIG_COMMAND` the button is not shown.
 - The session page refreshes itself: every 3 seconds it reads `page-state.json` (a signature of the session and prepare state, and the run
   number to propose). When a session or a prepare starts, becomes ready, or ends, the page is reloaded. The proposed run number is updated
   while the operator has not edited the field; a hand-edited number is never overwritten (a hint shows the latest proposal). A start that
