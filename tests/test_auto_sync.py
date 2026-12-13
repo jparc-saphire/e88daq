@@ -281,3 +281,35 @@ if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
             self.assertTrue(all(x[1]['state'] == 'RUNNING' for x in history))
             self.assertIn('age_ns=3000000001', err.getvalue())
             self.assertIn('resumed after 2', err.getvalue())
+
+    def test_stream_waits_for_fresh_running_metrics(self):
+        import e16_status
+        import io
+        import json
+        import sys
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest.mock import patch
+        env = {f'E16_{group}_{name}': value for group in ('METRICS', 'RUN')
+               for name, value in [('HOST', 'localhost'), ('PORT', '1'), ('DB', '0')]}
+        env['E16_READY_CLOCK'] = 'observation'
+        now = 1797172431628095390
+        old = b'1797172412872818288'
+        ready = [b'11', b'old', old]
+        stale = [b'12', b'new', old]
+        behind = [b'12', b'new', str(now-1).encode()]
+        fresh = [b'12', b'new', str(now+1_000_000_000).encode()]
+        replies = [ready, [b'42'], ready, ready, [b'43'], stale,
+                   stale, [b'43'], stale, behind, [b'43'], behind,
+                   fresh, [b'43'], fresh, BrokenPipeError()]
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['sender', '--stream']), \
+                patch.object(e16_status.redis_lite, 'commands', side_effect=replies), \
+                patch.object(e16_status.time, 'time_ns', side_effect=[now, now, now, now, now, now, now,
+                                                                    now+10**9, now+10**9, now+10**9]), \
+                patch.object(e16_status.time, 'sleep') as sleep, redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(e16_status.main(), 1)
+        self.assertEqual(sleep.call_count, 5)
+        samples = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([(s['state'], s['run']) for s in samples], [('STOPPED', 42), ('RUNNING', 43)])
+        self.assertEqual(samples[-1]['updated_ns'], int(fresh[2]))
+        self.assertIn('Publishing resumed after 3 skipped', err.getvalue())

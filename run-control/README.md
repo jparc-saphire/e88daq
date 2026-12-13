@@ -298,7 +298,12 @@ python3 e16_status.py --stream --once |
 
 Test with tracking off. Verify the file, timestamp units, clock alignment
 and run ordering. For continuous operation omit --once. One SSH session
-carries the stream. The receiver drops expired or future frames and waits
+carries the stream. During continuous transmission the sender waits for
+a new sample if the heartbeat is stale or in the future, the state or start
+time changes during the read, a running device lacks a start time, or the
+timestamp regresses. It emits no data during that gap. A single read
+still fails immediately. Missing or malformed heartbeats and unsupported
+states remain errors. The receiver drops expired or future frames and waits
 for a fresh one. It reports the signed age on stderr. EOF after a dropped
 frame returns an error. Malformed input, a sender error or a lost connection
 still requires a manual restart. The private cache uses atomic replacement

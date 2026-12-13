@@ -15,6 +15,10 @@ class SnapshotError(ValueError):
     """A diagnostic safe to display without including credentials or raw replies."""
 
 
+class PendingSnapshot(SnapshotError):
+    """A transition or delayed metric may settle on the next read."""
+
+
 def e16_snapshot(env):
     """Bracket the run-number read with matching trigger-builder samples."""
     def read(source, commands):
@@ -42,7 +46,7 @@ def e16_snapshot(env):
     number, = read('RUN', [('GET', 'run_info:latest_run_number')])
     state, start, heartbeat = metrics()
     if before[:2] != [state, start]:
-        raise SnapshotError('state or start_time changed during sampling')
+        raise PendingSnapshot('state or start_time changed during sampling')
     if number is None:
         raise SnapshotError('run_info:latest_run_number missing')
     if not number.isdigit() or len(number) > 16 or int(number) >= 2**53:
@@ -70,9 +74,10 @@ def e16_snapshot(env):
     age = now - stamp
     if not 0 <= age <= 3_000_000_000:
         reason = 'future' if age < 0 else 'stale'
-        raise SnapshotError(f'TrgBuilder-0 heartbeat {reason}: age_ns={age}, updated_ns={stamp}')
+        raise PendingSnapshot(f'TrgBuilder-0 heartbeat {reason}: age_ns={age}, updated_ns={stamp}, '
+                              f'state_id={state.decode()}, run={int(number)}')
     if state == b'12' and not start:
-        raise SnapshotError('TrgBuilder-0 start_time missing during RUNNING')
+        raise PendingSnapshot('TrgBuilder-0 start_time missing during RUNNING')
     try:
         start_text = start.decode() if start else None
     except UnicodeDecodeError:
@@ -189,20 +194,35 @@ def main():
             check_mount(args.directory)
     except (OSError, ValueError, StopIteration, RecursionError) as exc:
         parser.error(str(exc))
+    skipped = 0
+    last_stamp = 0
     while True:
         began = time.monotonic()
         try:
             if args.stream:
-                print(json.dumps(e16_snapshot(os.environ)), flush=True)
+                sample = e16_snapshot(os.environ)
+                # READY observations and process metrics use different clocks.
+                if sample['updated_ns'] < last_stamp:
+                    raise PendingSnapshot('timestamp precedes the last published snapshot')
+                print(json.dumps(sample), flush=True)
+                last_stamp = sample['updated_ns']
+                if skipped:
+                    print(f'Publishing resumed after {skipped} skipped', file=sys.stderr, flush=True)
+                    skipped = 0
             else:
                 publish(Path('status.json'), os.environ)
         except BrokenPipeError:
             return 1
         except (OSError, ValueError, KeyError, TypeError, OverflowError, redis_lite.RedisError) as exc:
             detail = str(exc) if isinstance(exc, SnapshotError) else type(exc).__name__
-            print('No snapshot published:', detail, file=sys.stderr)
-            if args.once or args.stream:
-                return 1
+            if args.stream and not args.once and isinstance(exc, PendingSnapshot):
+                skipped += 1
+                if skipped == 1 or skipped % 60 == 0:
+                    print(f'Skipping snapshot ({skipped}): {detail}', file=sys.stderr, flush=True)
+            else:
+                print('No snapshot published:', detail, file=sys.stderr)
+                if args.once or args.stream:
+                    return 1
         if args.once:
             return 0
         time.sleep(max(0.1, began + 1 - time.monotonic()))
