@@ -11,15 +11,25 @@ import time
 import redis_lite
 
 
+class SnapshotError(ValueError):
+    """A diagnostic safe to display without including credentials or raw replies."""
+
+
 def e16_snapshot(env):
     """Bracket the run-number read with matching trigger-builder samples."""
     def read(source, commands):
         prefix = 'E16_' + source + '_'
         host = env[prefix + 'HOST']
-        port, db = int(env[prefix + 'PORT']), int(env[prefix + 'DB'])
-        if not host or not 0 < port <= 65535 or db < 0:
-            raise ValueError
-        return redis_lite.commands(port, commands, host=host, db=db, timeout=0.25)
+        try:
+            port, db = int(env[prefix + 'PORT']), int(env[prefix + 'DB'])
+            if not host or not 0 < port <= 65535 or db < 0:
+                raise ValueError
+        except ValueError:
+            raise SnapshotError(f'{source}: invalid host, port or database') from None
+        try:
+            return redis_lite.commands(port, commands, host=host, db=db, timeout=0.25)
+        except ValueError:
+            raise SnapshotError(f'{source}: malformed Redis response') from None
 
     heartbeat_key = env.get('E16_HEARTBEAT_HASH', 'metrics:last-update-ns')
 
@@ -30,20 +40,38 @@ def e16_snapshot(env):
     before = metrics()
     number, = read('RUN', [('GET', 'run_info:latest_run_number')])
     state, start, heartbeat = metrics()
-    if before[:2] != [state, start] or not number or not number.isdigit():
-        raise ValueError
-    if heartbeat_key == 'metrics:last-update-ns':
-        if not heartbeat or not heartbeat.isdigit() or not 0 <= time.time_ns() - int(heartbeat) <= 3_000_000_000:
-            raise ValueError
-    elif not 0 <= time.time() - float(heartbeat) <= 3:
-        raise ValueError
+    if before[:2] != [state, start]:
+        raise SnapshotError('state or start_time changed during sampling')
+    if number is None:
+        raise SnapshotError('run_info:latest_run_number missing')
+    if not number.isdigit() or len(number) > 16 or int(number) >= 2**53:
+        raise SnapshotError('run_info:latest_run_number invalid or out of range')
+    if heartbeat is None:
+        raise SnapshotError('TrgBuilder-0 heartbeat missing')
+    try:
+        if heartbeat_key == 'metrics:last-update-ns':
+            if not heartbeat.isdigit():
+                raise ValueError
+            stamp = int(heartbeat)
+        else:
+            stamp = int(float(heartbeat) * 1e9)
+    except (ValueError, OverflowError):
+        raise SnapshotError('TrgBuilder-0 heartbeat has invalid format') from None
+    age = time.time_ns() - stamp
+    if not 0 <= age <= 3_000_000_000:
+        reason = 'future' if age < 0 else 'stale'
+        raise SnapshotError(f'TrgBuilder-0 heartbeat {reason}: age_ns={age}, updated_ns={stamp}')
+    if state not in (b'11', b'12'):
+        label = state.decode() if state and state.isdigit() and len(state) <= 3 else 'missing or invalid'
+        raise SnapshotError(f'TrgBuilder-0 state-id {label}, expected 11 or 12')
     if state == b'12' and not start:
-        raise ValueError
-    if int(number) >= 2**53:
-        raise ValueError
-    return {'updated_ns': int(heartbeat) if heartbeat_key == 'metrics:last-update-ns' else int(float(heartbeat) * 1e9),
-            'state': {b'11': 'STOPPED', b'12': 'RUNNING'}[state],
-            'run': int(number), 'start': start.decode() if start else None}
+        raise SnapshotError('TrgBuilder-0 start_time missing during RUNNING')
+    try:
+        start_text = start.decode() if start else None
+    except UnicodeDecodeError:
+        raise SnapshotError('TrgBuilder-0 start_time is not UTF-8') from None
+    return {'updated_ns': stamp, 'state': 'RUNNING' if state == b'12' else 'STOPPED',
+            'run': int(number), 'start': start_text}
 
 
 def publish(path, env):
@@ -147,7 +175,8 @@ def main():
         except BrokenPipeError:
             return 1
         except (OSError, ValueError, KeyError, TypeError, OverflowError, redis_lite.RedisError) as exc:
-            print('No snapshot published:', type(exc).__name__, file=sys.stderr)
+            detail = str(exc) if isinstance(exc, SnapshotError) else type(exc).__name__
+            print('No snapshot published:', detail, file=sys.stderr)
             if args.once or args.stream:
                 return 1
         if args.once:

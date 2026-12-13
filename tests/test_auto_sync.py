@@ -190,3 +190,32 @@ if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
             subprocess.run(receiver, input=raw, env={'SSH_ORIGINAL_COMMAND': 'e16-status'}, check=True)
             sync = m.AutoSync(Path(root) / 'status.json', {'E16_SOURCE': 'export'})
             self.assertEqual(sync.poll('a' * 32)['run'], 42)
+
+    def test_sender_reports_rejection_without_emitting_a_frame(self):
+        import e16_status
+        import io
+        import sys
+        from contextlib import redirect_stdout, redirect_stderr
+        from unittest.mock import patch
+        env = {f'E16_{group}_{name}': value for group in ('METRICS', 'RUN')
+               for name, value in [('HOST', 'localhost'), ('PORT', '1'), ('DB', '0')]}
+        now = m.time.time_ns()
+        good = [b'12', b'new', str(now).encode()]
+        for reason, run, after in [
+                ('latest_run_number missing', None, good),
+                ('latest_run_number invalid', b'not-a-run', good),
+                ('heartbeat missing', b'42', [b'12', b'new', None]),
+                ('heartbeat has invalid format', b'42', [b'12', b'new', b'bad']),
+                ('heartbeat stale: age_ns=', b'42', [b'12', b'new', b'1']),
+                ('heartbeat future: age_ns=', b'42', [b'12', b'new', str(now+10**10).encode()]),
+                ('start_time missing', b'42', [b'12', None, good[2]]),
+                ('state-id 2', b'42', [b'2', None, good[2]]),
+                ('changed during sampling', b'42', [b'11', None, good[2]])]:
+            before = good if reason == 'changed during sampling' else after
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['sender', '--once', '--stream']), \
+                    patch.object(e16_status.redis_lite, 'commands', side_effect=[before, [run], after]), \
+                    redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(e16_status.main(), 1)
+            self.assertEqual(out.getvalue(), '')
+            self.assertIn(reason, err.getvalue())
