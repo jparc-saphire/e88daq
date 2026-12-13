@@ -85,7 +85,7 @@ def publish(path, env):
     write_snapshot(path, e16_snapshot(env))
 
 
-def write_snapshot(path, snapshot, mode=0o644):
+def write_snapshot(path, snapshot, mode=0o644, *, durable=True):
     raw = json.dumps(snapshot).encode()
     if len(raw) > 4096:
         raise ValueError
@@ -95,7 +95,8 @@ def write_snapshot(path, snapshot, mode=0o644):
             stream.write(raw)
             stream.flush()
             os.fchmod(stream.fileno(), mode)
-            os.fsync(stream.fileno())
+            if durable:
+                os.fsync(stream.fileno())
             stream.close()
             os.replace(tmp, path)
         finally:
@@ -129,9 +130,12 @@ def receive(directory, stream):
     with (directory / '.receiver.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         previous = 0
+        dropped = 0
         while True:
             line = stream.readline(4098)
             if not line:
+                if dropped:
+                    raise ValueError('stream ended without a fresh replacement')
                 return
             if len(line) > 4097 or not line.endswith(b'\n'):
                 raise ValueError('invalid frame')
@@ -140,15 +144,28 @@ def receive(directory, stream):
                 raise ValueError('unexpected fields')
             stamp, run = data['updated_ns'], data['run']
             state, start = data['state'], data['start']
-            if type(stamp) is not int or not 0 <= time.time_ns() - stamp <= 3_000_000_000:
-                raise ValueError('stale sample')
+            if type(stamp) is not int or stamp <= 0:
+                raise ValueError('invalid timestamp')
             if type(run) is not int or not 0 <= run < 2**53 or state not in ('RUNNING', 'STOPPED'):
                 raise ValueError('invalid state or run')
             if start is not None and not isinstance(start, str) or state == 'RUNNING' and not start:
                 raise ValueError('invalid start')
+            age = time.time_ns() - stamp
+            if not 0 <= age <= 3_000_000_000:
+                dropped += 1
+                if dropped == 1 or dropped % 60 == 0:
+                    reason = 'future' if age < 0 else 'stale'
+                    print(f'Skipping {reason} sample: age_ns={age}, dropped={dropped}',
+                          file=sys.stderr, flush=True)
+                continue
             if stamp < previous:
                 raise ValueError('out of order')
-            write_snapshot(path, data, 0o600)
+            if dropped:
+                print(f'Fresh samples resumed after {dropped} skipped', file=sys.stderr, flush=True)
+                dropped = 0
+            # This local cache expires in seconds. Keep atomic replacement
+            # without waiting for disk persistence on the SSH read path.
+            write_snapshot(path, data, 0o600, durable=False)
             previous = stamp
 
 

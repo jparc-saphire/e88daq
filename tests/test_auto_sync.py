@@ -286,3 +286,34 @@ class SyncTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'stale'):
             sample(elapsed=3_000_000_001)
         self.assertEqual(sample(b'12', str(now-100).encode())['updated_ns'], now-100)
+
+    def test_receiver_skips_expired_and_future_without_refreshing(self):
+        import e16_status
+        import io
+        import json
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            path = directory / 'status.json'
+            now = m.time.time_ns()
+            def frame(stamp, state):
+                return (json.dumps(dict(updated_ns=stamp, state=state, run=42, start='new'))+'\n').encode()
+            events = [frame(now-3_000_000_000, 'RUNNING'), frame(now-3_000_000_001, 'STOPPED'),
+                      frame(now+1, 'STOPPED'), frame(now, 'RUNNING'), b'']
+            history = []
+            class Stream:
+                def readline(self, size):
+                    if path.exists():
+                        history.append((path.stat().st_ino, json.loads(path.read_bytes())))
+                    return events.pop(0)
+            err = io.StringIO()
+            with patch.object(e16_status.time, 'time_ns', return_value=now), \
+                    patch.object(e16_status.os, 'fsync') as sync, redirect_stderr(err):
+                e16_status.receive(directory, Stream())
+                sync.assert_not_called()
+            self.assertEqual(history[:3], [history[0]]*3)
+            self.assertEqual(history[-1][1]['updated_ns'], now)
+            self.assertTrue(all(x[1]['state'] == 'RUNNING' for x in history))
+            self.assertIn('age_ns=3000000001', err.getvalue())
+            self.assertIn('resumed after 2', err.getvalue())
