@@ -1,0 +1,252 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from test_session_server import m
+
+
+class SyncTests(unittest.TestCase):
+    def test_status_and_client_exclusion(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'status'
+            sync = m.AutoSync(path)
+            token = 'a' * 32
+            self.assertIn('error', sync.poll(token))
+            for raw in ('{', '{}', '{"state":"UNKNOWN","run":2}', '{"state":"RUNNING","run":true}'):
+                path.write_text(raw)
+                self.assertIn('error', sync.poll(token))
+            path.write_text('{"state":"STOPPED","run":2}')
+            self.assertTrue(sync.poll(token)['fresh'])
+            self.assertFalse(sync.poll(token)['fresh'])
+            self.assertIn('error', sync.poll('b' * 32))
+            os.utime(path, (1, 1))
+            self.assertIn('error', sync.poll(token))
+
+    @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
+    def test_controller_edges(self):
+        page = (m.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
+        follow = page[page.index('function FollowE16'):page.index('async function PollSync')]
+        subprocess.run(['gjs', '-c', follow + """
+const socket = {readyState: 1}, WebSocket = {OPEN: 1}, socketClosed = false;
+const summaryTime = Date.now(), syncNote = {}, client = {}, sent = [];
+const document = {getElementById: () => ({checked:true}), querySelector: s => s};
+function SelectedTexts() { return ['all']; }
+let allowed = ['RUN'];
+function UpdateTransitionButtons() { return {allowed}; }
+function PressTransition(s) { sent.push(s.match(/"(.*?)"/)[1]); }
+function poll(state, run=3) { FollowE16(client, {state, run, fresh:false}); }
+function reject(fn) {
+    try { fn(); } catch (e) { return; }
+    throw Error('expected rejection');
+}
+reject(() => poll('RUNNING'));
+poll('STOPPED');
+reject(() => FollowE16(client, {state:'RUNNING', run:3, start:'new', fresh:false}));
+FollowE16(client, {state:'RUNNING', run:4, start:'new', fresh:false});
+reject(() => FollowE16(client, {state:'RUNNING', run:4, start:'other', fresh:false}));
+client.last = {state:'RUNNING', run:3};
+poll('RUNNING');
+poll('RUNNING');
+allowed = ['STOP'];
+poll('RUNNING');
+reject(() => poll('RUNNING', 4));
+reject(() => poll('UNKNOWN'));
+poll('STOPPED');
+poll('STOPPED');
+allowed = ['RUN'];
+poll('STOPPED');
+if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
+"""], check=True)
+
+    def test_redis_sources(self):
+        from fake_redis import FakeRedis
+        server = FakeRedis()
+        self.addCleanup(server.close)
+        env = {'E16_SOURCE': 'redis', 'E16_HEARTBEAT_HASH': 'beat'}
+        for source, db in [('METRICS', 1), ('RUN', 2)]:
+            env.update({'E16_' + source + '_' + key: str(value) for key, value in
+                        [('HOST', '127.0.0.1'), ('PORT', server.port), ('DB', db)]})
+        sync = m.AutoSync(None, env)
+        token = 'a' * 32
+        field = b'TrgBuilder-0'
+        metrics = server.dbs[1]
+        metrics[b'metrics:state-id'] = {field: b'11'}
+        server.dbs[2][b'run_info:latest_run_number'] = b'41'
+        self.assertIn('error', sync.poll(token))
+        metrics[b'beat'] = {field: str(m.time.time()).encode()}
+        self.assertEqual(sync.poll(token)['state'], 'STOPPED')
+        metrics[b'metrics:state-id'][field] = b'12'
+        metrics[b'metrics:start_time'] = {field: b'new'}
+        server.dbs[2][b'run_info:latest_run_number'] = b'42'
+        self.assertEqual(sync.poll(token), dict(state='RUNNING', run=42, start='new', fresh=False))
+        del env['E16_HEARTBEAT_HASH']
+        key = b'metrics:last-update-ns'
+        for invalid in (b'bad', b'1', str(m.time.time_ns() + 10**10).encode(), str(int(m.time.time())).encode()):
+            metrics[key] = {field: invalid}
+            self.assertIn('error', sync.poll(token))
+        metrics[key] = {field: str(m.time.time_ns()).encode()}
+        self.assertEqual(sync.poll(token)['run'], 42)
+        import e16_status
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'status.json'
+            e16_status.publish(path, env)
+            reader = m.AutoSync(path, {'E16_SOURCE': 'export'})
+            self.assertEqual(reader.poll(token)['run'], 42)
+            metrics[b'metrics:state-id'][field] = b'11'
+            e16_status.publish(path, env)
+            self.assertEqual(reader.poll(token)['state'], 'STOPPED')
+        env['E16_HEARTBEAT_HASH'] = 'beat'
+        for state in (b'2', b'3', b'13', b'99'):
+            metrics[b'metrics:state-id'][field] = state
+            self.assertIn('error', sync.poll(token))
+        metrics[b'metrics:state-id'][field] = b'11'
+        metrics[b'beat'][field] = b'1'
+        self.assertIn('error', sync.poll(token))
+
+    def test_export_to_controller(self):
+        import e16_status
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'status.json'
+            token = 'b' * 32
+            sync = m.AutoSync(path, {'E16_SOURCE': 'export'})
+            item = dict(state='RUNNING', run=7, updated_ns=m.time.time_ns(), start='now')
+            with patch.object(e16_status, 'e16_snapshot', return_value=item):
+                e16_status.publish(path, {})
+                self.assertEqual(sync.poll(token)['start'], 'now')
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                old = path.read_bytes()
+                with patch.object(e16_status.os, 'replace', side_effect=OSError):
+                    with self.assertRaises(OSError):
+                        e16_status.publish(path, {})
+                self.assertEqual(path.read_bytes(), old)
+                self.assertEqual(list(Path(root).iterdir()), [path])
+                item['updated_ns'] = 1
+                e16_status.publish(path, {})
+                self.assertIn('error', sync.poll(token))
+            path.unlink()
+            os.mkfifo(path)
+            self.assertIn('error', sync.poll(token))
+            path.unlink()
+            path.symlink_to('/dev/null')
+            self.assertIn('error', sync.poll(token))
+
+    def test_no_local_fallback(self):
+        import e16_status
+        import sys
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run([sys.executable, e16_status.__file__, '--once', root],
+                                    capture_output=True, text=True)
+            self.assertIn('not on NFS', result.stderr)
+            self.assertEqual(list(Path(root).iterdir()), [])
+
+    def test_ssh_receiver(self):
+        import e16_status
+        import io
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            path = directory / 'status.json'
+            sample = dict(updated_ns=m.time.time_ns(), state='RUNNING', run=42, start='new')
+            def frame(**changes):
+                return (json.dumps({**sample, **changes}) + '\n').encode()
+            e16_status.receive(directory, io.BytesIO(frame() + frame(state='STOPPED')))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            sync = m.AutoSync(path, {'E16_SOURCE': 'export'})
+            self.assertEqual(sync.poll('c' * 32)['state'], 'STOPPED')
+            old = path.read_bytes()
+            for bad in (frame(updated_ns=1), frame(run=True), frame(start=None), frame(state='ERROR'),
+                        frame(extra='x'), frame()[:-1], b'x' * 4097 + b'\n', b'[]\n'):
+                with self.assertRaises(ValueError):
+                    e16_status.receive(directory, io.BytesIO(bad))
+                self.assertEqual(path.read_bytes(), old)
+            with self.assertRaises(ValueError):
+                e16_status.receive(directory, io.BytesIO(frame() + frame(updated_ns=sample['updated_ns']-1)))
+
+    def test_ssh_cli(self):
+        import e16_status
+        import sys
+        from fake_redis import FakeRedis
+        server = FakeRedis()
+        self.addCleanup(server.close)
+        field = b'TrgBuilder-0'
+        server.dbs[1].update({b'metrics:state-id': {field: b'12'}, b'metrics:start_time': {field: b'new'},
+                              b'metrics:last-update-ns': {field: str(m.time.time_ns()).encode()}})
+        server.data[b'run_info:latest_run_number'] = b'42'
+        env = {}
+        for source, db in [('METRICS', 1), ('RUN', 0)]:
+            for key, value in [('HOST', '127.0.0.1'), ('PORT', server.port), ('DB', db)]:
+                env['E16_' + source + '_' + key] = str(value)
+        cli = [sys.executable, e16_status.__file__]
+        raw = subprocess.check_output(cli + ['--stream', '--once'], env=env)
+        with tempfile.TemporaryDirectory() as root:
+            receiver = cli + ['--receive', root]
+            refused = subprocess.run(receiver, input=raw, env={'SSH_ORIGINAL_COMMAND': 'other'}, capture_output=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse((Path(root) / 'status.json').exists())
+            subprocess.run(receiver, input=raw, env={'SSH_ORIGINAL_COMMAND': 'e16-status'}, check=True)
+            sync = m.AutoSync(Path(root) / 'status.json', {'E16_SOURCE': 'export'})
+            self.assertEqual(sync.poll('a' * 32)['run'], 42)
+
+    def test_sender_reports_rejection_without_emitting_a_frame(self):
+        import e16_status
+        import io
+        import sys
+        from contextlib import redirect_stdout, redirect_stderr
+        from unittest.mock import patch
+        env = {f'E16_{group}_{name}': value for group in ('METRICS', 'RUN')
+               for name, value in [('HOST', 'localhost'), ('PORT', '1'), ('DB', '0')]}
+        now = m.time.time_ns()
+        good = [b'12', b'new', str(now).encode()]
+        for reason, run, after in [
+                ('latest_run_number missing', None, good),
+                ('latest_run_number invalid', b'not-a-run', good),
+                ('heartbeat missing', b'42', [b'12', b'new', None]),
+                ('heartbeat has invalid format', b'42', [b'12', b'new', b'bad']),
+                ('heartbeat stale: age_ns=', b'42', [b'12', b'new', b'1']),
+                ('heartbeat future: age_ns=', b'42', [b'12', b'new', str(now+10**10).encode()]),
+                ('start_time missing', b'42', [b'12', None, good[2]]),
+                ('state-id 2', b'42', [b'2', None, good[2]]),
+                ('changed during sampling', b'42', [b'11', None, good[2]])]:
+            before = good if reason == 'changed during sampling' else after
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['sender', '--once', '--stream']), \
+                    patch.object(e16_status.redis_lite, 'commands', side_effect=[before, [run], after]), \
+                    redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(e16_status.main(), 1)
+            self.assertEqual(out.getvalue(), '')
+            self.assertIn(reason, err.getvalue())
+
+    def test_ready_observation_clock(self):
+        from unittest.mock import patch
+        import e16_status
+        env = {f'E16_{group}_{name}': value for group in ('METRICS', 'RUN')
+               for name, value in [('HOST', 'localhost'), ('PORT', '1'), ('DB', '0')]}
+        now = 1797134429103828046
+        old = b'1797107579601016977'
+
+        def sample(state=b'11', beat=old, elapsed=0, changed=False):
+            before = [state, b'old', beat]
+            after = [state, b'new', beat] if changed else before
+            with patch.object(e16_status.time, 'time_ns', side_effect=[now, now+elapsed]), \
+                    patch.object(e16_status.redis_lite, 'commands', side_effect=[before, [b'42'], after]):
+                return e16_status.e16_snapshot(env)
+
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            sample()
+        env['E16_READY_CLOCK'] = 'observation'
+        self.assertEqual(sample(), dict(state='STOPPED', start='old', run=42, updated_ns=now))
+        for invalid in (None, b'bad', b'1', b'1797107579', str(now+1).encode()):
+            with self.assertRaises(ValueError):
+                sample(beat=invalid)
+        for state in (b'12', b'3', b'2'):
+            with self.assertRaises(ValueError):
+                sample(state)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            sample(changed=True)
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            sample(elapsed=3_000_000_001)
+        self.assertEqual(sample(b'12', str(now-100).encode())['updated_ns'], now-100)

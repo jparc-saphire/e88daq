@@ -170,3 +170,105 @@ Pass `--board-lock <file>` to daqctl when the mezzanine scaler collector is enab
 The lock covers board inspection, mezzanine surveys and preparation; a busy lock fails before board access.
 It is released before the DAQ session starts. Pass the same option to mznctl and use `flock -n <file>` around vendor
 utilities. Existing session launchers must be configured to pass the option before enabling concurrent monitoring.
+
+### Auto sync mode (E16)
+
+Set `E16_STATUS_FILE` in the session server configuration to a trusted local
+regular file. The input contract is provisional. The producer must atomically
+refresh a JSON snapshot such as `{"state":"STOPPED","run":42}` every second,
+including while idle. Only STOPPED and RUNNING are accepted. Never refresh
+the timestamp of a stale upstream sample. Without this setting sync is unavailable.
+
+Keep one controller page open, select all devices, enable auto increment and
+check Auto sync mode while E88 is READY and E16 is STOPPED. The page polls
+once per second and sends ordinary RUN and STOP commands on observed changes.
+E88 keeps its own run numbering. A second page must wait five seconds after
+polling stops. Manual transitions cancel tracking in that page. Coordinate
+manual operations across clients separately. Browser suspension, missed
+transitions, stale input (over three seconds) or a lost connection can leave
+E88 running. Check E88 manually before rearming. Closing the page sends no STOP.
+
+For direct Redis reads, unset `E16_STATUS_FILE` and set `E16_SOURCE=redis`.
+Supply `E16_METRICS_HOST`, `E16_METRICS_PORT`, `E16_METRICS_DB` and
+`E16_RUN_HOST`, `E16_RUN_PORT`, `E16_RUN_DB` independently. Use only
+approved read-only endpoints supporting plain RESP and SELECT without
+authentication. Never put credentials in these fields.
+
+The default freshness check reads the `TrgBuilder-0` field of
+`metrics:last-update-ns` as Unix nanoseconds. A custom `E16_HEARTBEAT_HASH`
+with a different name must use Unix seconds. Verify the producer, clock
+alignment and update cadence before enabling sync. The reader rejects future
+timestamps and samples older than three seconds. This timestamp tracks
+process metrics. State changes are written separately and may lag.
+It reads the same device's `metrics:state-id` and `metrics:start_time`
+before and after GET of `run_info:latest_run_number`. Only READY (11)
+and RUNNING (12) are mapped to STOPPED and RUNNING. Both run number
+and start time must change on entry to RUNNING. Other states or inconsistent
+reads disarm tracking. Verify the actual ordering before using automatic control.
+
+If socket metrics stop in READY, the sender can opt into
+`E16_READY_CLOCK=observation` after verifying the state mapping.
+Only for READY (11) with a valid, nonfuture `metrics:last-update-ns`
+from the current epoch (at least 10^18 ns), this sets `updated_ns` to
+the time immediately before the first successful Redis read. Both samples
+must agree on state and start time and the read must finish within three
+seconds. This proves only that Redis returned READY. A retained READY
+value can outlive its producer. Verify publisher liveness independently
+before arming. RUNNING always requires fresh process metrics. Test with
+`python3 e16_status.py --stream --once` on the sender before forwarding.
+
+### Publish status over an existing NFS share
+
+Run the publisher on the Redis side with Linux and Python 3.8 or later.
+Copy only `nestdaq/lib/e16_status.py` and `nestdaq/lib/redis_lite.py` into
+the same private directory. Export the six Redis connection variables above.
+Use a dedicated NFS directory with one trusted writer. The publisher checks
+the working directory mount before contacting Redis. Test a single update
+before running the foreground loop.
+
+```bash
+python3 e16_status.py --once "$STATUS_DIR"
+python3 e16_status.py "$STATUS_DIR"
+```
+
+Each successful sample replaces `status.json` atomically with mode 0644.
+On failure the old file ages out. Use a local path on the receiving server,
+set `E16_SOURCE=export` and set `E16_STATUS_FILE` to the full snapshot path.
+This mode checks both file age and the upstream timestamp and retains the
+run start value. Restrict write access to the trusted producer, since file
+changes can drive run transitions. Keep clocks synchronized and verify
+actual observations before enabling tracking. A blocked NFS write can stall
+the publisher. Stop the publisher before unmounting.
+
+### Stream status over SSH without a shared filesystem
+
+Use a dedicated key approved for status transfer. Keep the private key
+on the producer. Install the two Python files listed above in a trusted
+directory on each host. On the receiver, use the session server account
+and a separate local directory owned by that account with mode 0700.
+The receiver writes only status.json (0600) and a lock in that directory.
+Use a verified client address and absolute paths in the receiving account's
+authorized_keys entry. Replace the placeholders before installation.
+
+```text
+restrict,from="<producer-address>",command="/usr/bin/python3 /absolute/code/e16_status.py --receive /absolute/private/status" ssh-ed25519 <public-key>
+```
+
+This key can supply run transitions. Protect it accordingly. Verify the
+host key independently. Export the six Redis settings on the producer.
+Run the following in Bash with the destination and key variables set.
+
+```bash
+set -o pipefail
+python3 e16_status.py --stream --once |
+  ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+    -o ControlPath=none -o ClearAllForwardings=yes -i "$STATUS_KEY" "$STATUS_DEST" e16-status
+```
+
+Test with tracking off. Verify the file, timestamp units, clock alignment
+and run ordering. For continuous operation omit --once. One SSH session
+carries the stream. Invalid samples or a lost connection require a manual
+restart. A disconnected receiver leaves the last file to expire. A blocked
+connection can hold the writer lock until it closes. Configure the session
+server with E16_SOURCE=export and E16_STATUS_FILE pointing to the received
+status.json. Never run both publishers against the same file.

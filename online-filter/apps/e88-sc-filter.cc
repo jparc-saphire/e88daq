@@ -1,4 +1,4 @@
-// File version of the filters: the SC coincidence filter (--kind sc, default of e88-sc-filter), the SC and MRPC coincidence filter (--kind sc-mrpc), the trigger filter (--kind trigger) and the plain
+// File version of the filters: the SC coincidence filter (--kind sc, default of e88-sc-filter), the SC and MRPC coincidence filter (--kind sc-mrpc), the E16 trigger and SC coincidence filter (--kind e16-sc), the trigger filter (--kind trigger) and the plain
 // prescale (--kind prescale, default of e88-prescale-filter, built from this file).
 //
 // SC coincidence filter:
@@ -34,7 +34,11 @@ namespace {
 void Usage() {
   std::cerr <<
       "usage: " E88_FILTER_NAME " --input RUN.dat --output OUT.dat --prescale N [options]\n"
-      "  --kind sc|sc-mrpc|sc-mrpc-pairs|trigger|prescale\n"
+      "  --kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|trigger|prescale\n"
+      "                          b2tt-sc: an SC pair in the gate around the time of an E16 physics trigger predicted from its\n"
+      "                          B2TT record; until the calibration is ready, as sc-mrpc-pairs; and prescale\n"
+      "                          e16-sc: an SC pair (SC-OR) whose time minus the time of an E16 trigger accept edge (TRIG\n"
+      "                          module 0, layer 3) is within the E16-SC window, and prescale\n"
       "                          sc-mrpc-pairs: as sc-mrpc, and in the time frames kept for the coincidence the SC and MRPC hits that\n"
       "                          formed no up/down pair are removed (prescaled time frames are kept whole)\n"
       "                          sc-mrpc: an SC pair and an MRPC pair (up and down of a counter) whose mean times are within the\n"
@@ -56,6 +60,13 @@ void Usage() {
       "  --tdc-lsb-ns X          HR-TDC LSB (default: tdc_lsb_ns of the settings)\n"
       "  --mrpc-window NS        sc-mrpc: max |t(up) - t(down)| of an MRPC pair [ns] (default: mrpc_pair_window of the settings)\n"
       "  --sc-mrpc-window LO,HI  sc-mrpc: t(MRPC pair) - t(SC pair) in [LO, HI] ns (default: e88sw_mrpc of the settings)\n"
+      "  --e16-sc-window LO,HI   e16-sc: t(SC pair) - t(E16 trigger accept) in [LO, HI] ns (default: e16_sc of the settings)\n"
+      "  --b2tt-slope X          b2tt-sc: E88 ns per E16 time stamp tick (default: b2tt_slope of the settings)\n"
+      "  --b2tt-records N        b2tt-sc: records of the sliding lower edge (default: b2tt_records of the settings)\n"
+      "  --b2tt-sc-gate LO,HI    b2tt-sc: t(SC pair) - predicted base in [LO, HI] ns (default: b2tt_sc of the settings)\n"
+      "  --b2tt-reset-gap-s S    b2tt-sc: restart the calibration after a gap between records longer than S s (default 60; 0: never)\n"
+      "  --b2tt-reset-per-spill  b2tt-sc: restart the calibration at every spill\n"
+      "  --b2tt-trigger-type T   b2tt-sc: trigger type of the physics triggers (default 0)\n"
       "  --trigger-segments LIST segments of the TRIG plane (module 0, layer 0) for --kind trigger, e.g. 0,1 (default: every mapped segment)\n"
       "  --sc-modules LIST       SC modules to use, e.g. 0,1 (default: every SC plane with two sides)\n"
       "  --marks FILE            marks of the kept time frames (default: OUTPUT.marks.tsv)\n"
@@ -93,7 +104,7 @@ int main(int argc, char** argv) {
     };
     if (a == "--kind") {
       if (!e88filter::ParseKind(value(), options.kind)) {
-        std::cerr << E88_FILTER_NAME ": --kind must be sc, sc-mrpc, sc-mrpc-pairs, trigger or prescale\n";
+        std::cerr << E88_FILTER_NAME ": --kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, trigger or prescale\n";
         return 2;
       }
     }
@@ -122,6 +133,27 @@ int main(int argc, char** argv) {
       options.scMrpcHiNs = std::stod(v.substr(comma + 1));
       options.haveScMrpcWindow = true;
     }
+    else if (a == "--e16-sc-window") {
+      const std::string v = value();
+      const auto comma = v.find(',');
+      if (comma == std::string::npos) { std::cerr << E88_FILTER_NAME ": --e16-sc-window needs LO,HI\n"; return 2; }
+      options.e16ScLoNs = std::stod(v.substr(0, comma));
+      options.e16ScHiNs = std::stod(v.substr(comma + 1));
+      options.haveE16ScWindow = true;
+    }
+    else if (a == "--b2tt-slope") options.b2ttSlope = std::stod(value());
+    else if (a == "--b2tt-records") options.b2ttRecords = std::stoi(value());
+    else if (a == "--b2tt-sc-gate") {
+      const std::string v = value();
+      const auto comma = v.find(',');
+      if (comma == std::string::npos) { std::cerr << E88_FILTER_NAME ": --b2tt-sc-gate needs LO,HI\n"; return 2; }
+      options.b2ttGateLoNs = std::stod(v.substr(0, comma));
+      options.b2ttGateHiNs = std::stod(v.substr(comma + 1));
+      options.haveB2ttGate = true;
+    }
+    else if (a == "--b2tt-reset-gap-s") options.b2ttResetGapS = std::stod(value());
+    else if (a == "--b2tt-reset-per-spill") options.b2ttResetPerSpill = true;
+    else if (a == "--b2tt-trigger-type") options.b2ttTriggerType = std::stoi(value());
     else if (a == "--trigger-segments") {
       std::stringstream ss(value());
       for (std::string m; std::getline(ss, m, ',');) options.triggerSegments.push_back(std::stoi(m));

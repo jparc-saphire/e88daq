@@ -50,6 +50,9 @@ class FakeRedis:
                         for i in range(2, len(args) - 1, 2):
                             h[args[i]] = args[i + 1]
                         self.wfile.write(b':%d\r\n' % ((len(args) - 2) // 2))
+                    elif cmd == b'HGET':
+                        value = store.get(args[1], {}).get(args[2])
+                        self.wfile.write(b'$-1\r\n' if value is None else bulk(value))
                     elif cmd == b'HGETALL':
                         h = store.get(args[1], {})
                         flat = [x for kv in h.items() for x in kv]

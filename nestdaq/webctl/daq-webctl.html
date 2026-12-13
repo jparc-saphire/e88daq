@@ -292,6 +292,8 @@
                         <option value="sc">SC up/down coincidence + prescale</option>
                         <option value="sc-mrpc">SC and MRPC coincidence (SC-OR x MRPC-OR) + prescale</option>
                         <option value="sc-mrpc-pairs">SC and MRPC coincidence, unpaired SC/MRPC hits removed + prescale</option>
+                        <option value="b2tt-sc">SC in the E16 trigger gate from B2TT (sc-mrpc-pairs until calibrated) + prescale</option>
+                        <option value="e16-sc">SC and E16 trigger accept (HR-TDC) coincidence + prescale</option>
                         <option value="trigger">E88 trigger (PS OR A or B) + prescale</option>
                         <option value="prescale">prescale only</option>
                         <option value="off">off (keep nothing)</option>
@@ -311,6 +313,8 @@
                     <label class="label-normal"><input type="checkbox" id="wait-ready" onchange="redis_set_checkbox_status('wait-ready')" checked/> Wait Ready </label>
                 </div>
 
+                <label><input type="checkbox" id="auto-sync" autocomplete="off"/> Auto sync mode (E16)</label>
+                <span id="sync-note" role="status">Off</span>
                 <div id="transition-note"></div>
 
                 <div class="command-box">
@@ -510,6 +514,7 @@
         function UpdateSummaryTable(arg) {
             const services = arg.services;
             lastServices = services;
+            summaryTime = Date.now();
             UpdateRecording();
             while(stateSummaryTable.rows.length > 1) stateSummaryTable.deleteRow(-1);
             services.forEach(obj => {
@@ -631,7 +636,7 @@
                 });
         }
 
-        const FILTER_NAMES = {'sc': 'SC coincidence + prescale', 'sc-mrpc': 'SC x MRPC coincidence + prescale', 'sc-mrpc-pairs': 'SC x MRPC coincidence, unpaired hits removed + prescale', 'trigger': 'E88 trigger + prescale', 'prescale': 'prescale only', 'off': 'off'};
+        const FILTER_NAMES = {'sc': 'SC coincidence + prescale', 'sc-mrpc': 'SC x MRPC coincidence + prescale', 'sc-mrpc-pairs': 'SC x MRPC coincidence, unpaired hits removed + prescale', 'b2tt-sc': 'SC in the B2TT E16 trigger gate + prescale', 'e16-sc': 'SC x E16 accept + prescale', 'trigger': 'E88 trigger + prescale', 'prescale': 'prescale only', 'off': 'off'};
         let latestFilter = null, latestComment = null;
 
         function FilterText(kind, prescale) { return (FILTER_NAMES[kind] || kind) + (kind === 'off' ? '' : ', 1 of ' + prescale); }
@@ -863,7 +868,94 @@
             return mode;
         }
 
-        function PressTransition(button) {
+        let syncClient = null, summaryTime = 0;
+        const syncBox = document.getElementById('auto-sync');
+        const syncNote = document.getElementById('sync-note');
+
+        function DisableSync(reason) {
+            syncClient = null;
+            syncBox.checked = false;
+            syncNote.textContent = 'Off. ' + reason;
+        }
+
+        function FollowE16(client, sample) {
+            if (sample.error) throw Error(sample.error);
+            if (!["RUNNING", "STOPPED"].includes(sample.state) || !Number.isSafeInteger(sample.run) ||
+                sample.run < 0 || typeof sample.fresh !== "boolean") throw Error("Invalid E16 status");
+            if (!socket || socket.readyState !== WebSocket.OPEN || socketClosed ||
+                Date.now() - summaryTime > 3000) throw Error('Controller unavailable');
+            if (!['serviceSelector', 'instanceSelector'].every(id => SelectedTexts(id).join() === 'all') ||
+                !document.getElementById('run-number-auto-increment-checkbox').checked)
+                throw Error('Select all devices and enable auto increment');
+            const mode = UpdateTransitionButtons();
+            const running = sample.state === 'RUNNING';
+            const target = running ? 'STOP' : 'RUN';
+            syncNote.textContent = 'E16 run ' + sample.run + ' ' + sample.state;
+            if (!client.last) {
+                if (running || !mode.allowed.includes('RUN'))
+                    throw Error('Arm with E16 STOPPED and E88 READY');
+            } else {
+                if (sample.fresh) throw Error('Polling interrupted');
+                if (running && client.last.state === sample.state &&
+                    (sample.run !== client.last.run || sample.start !== client.last.start))
+                    throw Error('Missed E16 run boundary');
+                if (running && client.last.state !== sample.state && sample.start != null &&
+                    (sample.start === client.last.start || sample.run === client.last.run))
+                    throw Error('Unconfirmed E16 run boundary');
+                if (client.pending) {
+                    if (mode.allowed.includes(client.pending)) client.pending = null;
+                    else if (Date.now() > client.deadline) throw Error('Check E88 transition');
+                    else {
+                        if (sample.state !== client.last.state || sample.run !== client.last.run)
+                            throw Error('E16 changed during transition');
+                        syncNote.textContent += ' / waiting for E88';
+                        return;
+                    }
+                }
+                if (client.last.state !== sample.state) {
+                    const cmd = running ? 'RUN' : 'STOP';
+                    if (!mode.allowed.includes(cmd)) throw Error('Unexpected E88 state');
+                    client.pending = target;
+                    client.deadline = Date.now() + 90000;
+                    PressTransition(document.querySelector('button[data-command="' + cmd + '"]'), true);
+                } else if (!mode.allowed.includes(target)) throw Error('E88 state changed independently');
+            }
+            client.last = sample;
+        }
+
+        async function PollSync(client) {
+            if (syncClient !== client) return;
+            const abort = new AbortController();
+            const timer = setTimeout(() => abort.abort(), 2000);
+            const start = Date.now();
+            try {
+                const response = await fetch('session/auto-sync', { method: 'POST',
+                    body: new URLSearchParams({ token: client.token }), signal: abort.signal });
+                if (!response.ok) throw Error('Status request failed');
+                const sample = await response.json();
+                if (syncClient !== client) return;
+                if (Date.now() - start >= 2000) throw Error('Late response');
+                FollowE16(client, sample);
+                setTimeout(() => PollSync(client), 1000);
+            } catch (error) {
+                if (syncClient === client) DisableSync(error.message + '. Check E88 manually.');
+            } finally { clearTimeout(timer); }
+        }
+
+        syncBox.checked = false;
+        syncBox.onchange = () => {
+            if (!syncBox.checked || !confirm('Automatically RUN and STOP E88 with E16 while this page is open?'))
+                return DisableSync('');
+            const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                x => x.toString(16).padStart(2, '0')).join('');
+            syncNote.textContent = 'Checking E16...';
+            syncClient = { token };
+            PollSync(syncClient);
+        };
+        window.addEventListener('pagehide', () => DisableSync(''));
+
+        function PressTransition(button, automatic = false) {
+            if (!automatic && syncClient) DisableSync('Manual control');
             const mode = UpdateTransitionButtons();
             const cmd = button.dataset.command;
             if (!mode.allowed.includes(cmd)) return;

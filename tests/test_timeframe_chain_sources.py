@@ -45,9 +45,14 @@ class FilterWindowArgs(unittest.TestCase):
         self.assertEqual(m.filter_window_args(10, 16, '-5,20'),
                          ['--window=10.0', '--mrpc-window=16.0', '--sc-mrpc-window=-5.0,20.0'])
         self.assertEqual(m.filter_window_args(None, None, '-5.5,20'), ['--sc-mrpc-window=-5.5,20.0'])
+        self.assertEqual(m.filter_window_args(None, None, None, '-2100,-1700'), ['--e16-sc-window=-2100.0,-1700.0'])
+        self.assertEqual(m.filter_window_args(None, None, None, None, '-1250,-950', 8.0003242, 500),
+                         ['--b2tt-sc-gate=-1250.0,-950.0', '--b2tt-slope=8.0003242', '--b2tt-records=500'])
 
     def test_bad_windows_rejected(self):
-        for args in ((0, None, None), (None, -1, None), (None, None, '20,-5'), (None, None, '5'), (None, None, 'a,b')):
+        for args in ((0, None, None), (None, -1, None), (None, None, '20,-5'), (None, None, '5'), (None, None, 'a,b'),
+                     (None, None, None, '-1700,-2100'), (None, None, None, '-1700'),
+                     (None, None, None, None, '-950,-1250'), (None, None, None, None, None, 0), (None, None, None, None, None, None, 0)):
             with self.assertRaises(ValueError):
                 m.filter_window_args(*args)
 

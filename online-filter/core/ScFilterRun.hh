@@ -7,6 +7,11 @@
 //             no up/down pair are removed (the prescaled time frames are kept whole)
 //   trigger   E88 trigger filter with the unbiased prescale: keeps the time frames with a leading edge of the trigger
 //             (TRIG module 0, layer 0: Trigger PS OR A or B), and the prescaled ones
+//   e16-sc    E16 trigger and SC coincidence with the unbiased prescale: keeps the time frames with an SC pair whose time
+//             minus the time of an E16 trigger accept edge (TRIG module 0, layer 3) is inside the E16-SC window, and the prescaled ones
+//   b2tt-sc   B2TT-timed SC filter with the unbiased prescale: predicts the time of each E16 physics trigger from its B2TT
+//             record (E16 time stamp, calibrated on the lower edge of the record times) and keeps the time frames with an SC pair
+//             in the gate around it; until the calibration is ready (start of the run, after a pause) it decides as sc-mrpc-pairs
 //   prescale  plain prescale: keeps one time frame out of N by position; no parameters, the content is not read
 // It writes the marks of the kept time frames and the summary. The caller writes or sends what Output() returns for a kept time
 // frame: the time frame itself, except for sc-mrpc-pairs.
@@ -19,6 +24,8 @@
 #include <string>
 #include <vector>
 
+#include "B2ttScFilter.hh"
+#include "E16ScFilter.hh"
 #include "Params.hh"
 #include "Prescale.hh"
 #include "ScMrpcFilter.hh"
@@ -28,19 +35,21 @@
 
 namespace e88filter {
 
-enum class FilterKind { kSc, kPrescale, kTrigger, kScMrpc, kScMrpcPairs };
+enum class FilterKind { kSc, kPrescale, kTrigger, kScMrpc, kScMrpcPairs, kE16Sc, kB2ttSc };
 inline const char* KindName(FilterKind k) {
-  return k == FilterKind::kSc ? "sc_pair" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kScMrpc ? "sc_mrpc" : k == FilterKind::kScMrpcPairs ? "sc_mrpc_pairs" : "prescale";
+  return k == FilterKind::kSc ? "sc_pair" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kE16Sc ? "e16_sc" : k == FilterKind::kB2ttSc ? "b2tt_sc" : k == FilterKind::kScMrpc ? "sc_mrpc" : k == FilterKind::kScMrpcPairs ? "sc_mrpc_pairs" : "prescale";
 }
 // The word of the options and of the run settings (the names ParseKind takes, the current ones).
 inline const char* KindToken(FilterKind k) {
-  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "prescale";
+  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kE16Sc ? "e16-sc" : k == FilterKind::kB2ttSc ? "b2tt-sc" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "prescale";
 }
-// "sc", "sc-mrpc", "sc-mrpc-pairs", "prescale" or "trigger"; false for anything else.
+// "sc", "sc-mrpc", "sc-mrpc-pairs", "e16-sc", "b2tt-sc", "prescale" or "trigger"; false for anything else.
 inline bool ParseKind(const std::string& s, FilterKind& k) {
   if (s == "sc") k = FilterKind::kSc;
   else if (s == "prescale") k = FilterKind::kPrescale;
   else if (s == "trigger") k = FilterKind::kTrigger;
+  else if (s == "e16-sc") k = FilterKind::kE16Sc;
+  else if (s == "b2tt-sc") k = FilterKind::kB2ttSc;
   else if (s == "sc-mrpc" || s == "scmrpc") k = FilterKind::kScMrpc;  // "scmrpc": the first name of the kind
   else if (s == "sc-mrpc-pairs" || s == "scmrpcslim") k = FilterKind::kScMrpcPairs;
   else return false;
@@ -48,16 +57,26 @@ inline bool ParseKind(const std::string& s, FilterKind& k) {
 }
 // Suffix of the output names: run<NNNNNN>_<suffix>.dat
 inline const char* KindSuffix(FilterKind k) {
-  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trig" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "ps";
+  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trig" : k == FilterKind::kE16Sc ? "e16-sc" : k == FilterKind::kB2ttSc ? "b2tt-sc" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "ps";
 }
 
 struct ScFilterOptions {
   FilterKind kind = FilterKind::kSc;
-  ParamOptions param;         // sc, sc-mrpc and trigger
+  ParamOptions param;         // every kind but prescale
   double windowNs = -1;        // <= 0: sc_pair_window of the settings
   double mrpcWindowNs = -1;    // sc-mrpc: <= 0: mrpc_pair_window of the settings
   bool haveScMrpcWindow = false;  // sc-mrpc: false: e88sw_mrpc of the settings
   double scMrpcLoNs = 0, scMrpcHiNs = 0;  // sc-mrpc: t(MRPC pair) - t(SC pair) in [lo, hi]
+  bool haveE16ScWindow = false;  // e16-sc: false: e16_sc of the settings
+  double e16ScLoNs = 0, e16ScHiNs = 0;  // e16-sc: t(SC pair) - t(E16 trigger accept) in [lo, hi]
+  // b2tt-sc (also takes the sc-mrpc windows for the time frames before the calibration is ready):
+  double b2ttSlope = -1;        // <= 0: b2tt_slope of the settings
+  int b2ttRecords = -1;         // <= 0: b2tt_records of the settings
+  bool haveB2ttGate = false;    // false: b2tt_sc of the settings
+  double b2ttGateLoNs = 0, b2ttGateHiNs = 0;  // t(SC pair) - base in [lo, hi]
+  double b2ttResetGapS = 60;    // reset the calibration after a gap between records longer than this [s]; <= 0: never
+  bool b2ttResetPerSpill = false;
+  int b2ttTriggerType = 0;      // trigger type of the physics triggers
   double tdcLsbNs = -1;        // <= 0: tdc_lsb_ns of the settings
   std::vector<int> modules;    // SC modules; empty: every SC plane with two sides
   std::vector<int> triggerSegments;  // trigger: segments of TRIG module 0, layer 0; empty: every mapped segment
@@ -72,6 +91,10 @@ struct ScFilterCounts {
   std::uint64_t prunedFrames = 0;  // sc-mrpc-pairs: time frames written without the unpaired hits
   ScMrpcPruneResult pruned;      // sc-mrpc-pairs: hits of those time frames, summed
   std::uint64_t triggerPass = 0, triggerEdges = 0;  // trigger kind: time frames with an edge, edges seen
+  std::uint64_t e16ScPass = 0, e16Accepts = 0, e16ScCoincidences = 0;
+  // b2tt-sc kind: time frames decided with the B2TT gate and before the calibration was ready, kept by the gate, records seen,
+  // records with a prediction, predicted records with an SC pair in the gate
+  std::uint64_t b2ttReadyFrames = 0, b2ttWarmupFrames = 0, b2ttPass = 0, b2ttRecords = 0, b2ttPredicted = 0, b2ttCoincidences = 0;  // e16-sc kind: time frames kept, accept edges, coincident accepts
   std::map<int, std::uint64_t> passByFirstModule;
 };
 
@@ -99,6 +122,9 @@ class ScFilterRun {
   bool BeginSc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   bool BeginScMrpc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   bool BeginTrigger(const ScFilterOptions& options, std::uint64_t run, std::string& error);
+  bool BeginE16Sc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
+  bool BeginB2ttSc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
+  void JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::string& reasons);
   ScFilterOptions fOptions;
   Parameters fParams;
   ScPairConfig fConfig;
@@ -107,6 +133,10 @@ class ScFilterRun {
   ScMrpcConfig fScMrpcConfig;
   TriggerFilter fTrigger;
   TriggerConfig fTriggerConfig;
+  E16ScFilter fE16Sc;
+  E16ScConfig fE16ScConfig;
+  B2ttScFilter fB2tt;
+  B2ttScConfig fB2ttConfig;
   Prescale fPrescale;
   ScFilterCounts fCounts;
   std::uint64_t fRun = 0;

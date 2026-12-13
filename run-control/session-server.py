@@ -22,7 +22,7 @@ For the controller page of the running session (nestdaq/webctl/daq-webctl.html, 
                               client write it out, and the FileSink's next write then waits for the server
   GET  run-settings.json      settings of the side-output filter for the next RUN, and the latest settings set from the
                               page in any session ("latest", from run-settings.jsonl of the session directories)
-  POST run-settings           kind (sc, sc-mrpc, sc-mrpc-pairs, trigger, prescale, off) and prescale (N) for the next RUN
+  POST run-settings           kind (sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, trigger, prescale, off) and prescale (N) for the next RUN
   GET  run-comment.json       the run comment (run_info:run_comment in the session Redis), and the latest comment set
                               from the page in any session ("latest", from run-comments.jsonl)
   GET  run-comments.json      the comments set from the page in all session directories, newest first
@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -48,6 +49,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'nestdaq/lib'))
 import redis_lite  # noqa: E402
+from e16_status import e16_snapshot  # noqa: E402
 import run_settings  # noqa: E402
 
 COMMENT_KEY = 'run_info:run_comment'
@@ -201,9 +203,67 @@ def session_command(template, run_number, out, no_file=False, filter_settings=No
     return command
 
 
+class AutoSync:
+    """One polling controller per session server. Never replay a missed edge."""
+
+    def __init__(self, path, env=None):
+        self.env = env or {}
+        self.path = path
+        self.lock = threading.Lock()
+        self.owner = None
+        self.until = 0
+
+    def poll(self, token):
+        source = self.env.get('E16_SOURCE', 'file')
+        redis = source == 'redis'
+        if source not in ('file', 'redis', 'export') or (redis and self.path):
+            return {'error': 'Select one E16 source'}
+        if not redis and not self.path:
+            return {'error': 'No E16 source configured'}
+        if not re.fullmatch('[0-9a-f]{32}', token):
+            return {'error': 'Invalid client'}
+        with self.lock:
+            now = time.monotonic()
+            if now < self.until and token != self.owner:
+                return {'error': 'Another controller is following E16'}
+            try:
+                if redis:
+                    data = e16_snapshot(self.env)
+                else:
+                    def open_snapshot(path, flags):
+                        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+                    with open(self.path, 'rb', opener=open_snapshot) as stream:
+                        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                            raise ValueError
+                        raw = stream.read(4097)
+                        age = time.time() - os.fstat(stream.fileno()).st_mtime
+                    if len(raw) > 4096 or not 0 <= age <= 3:
+                        raise ValueError
+                    data = json.loads(raw)
+                state, run = data['state'], data['run']
+                if source == 'export':
+                    stamp = data['updated_ns']
+                    if type(stamp) is not int or not 0 <= time.time_ns() - stamp <= 3_000_000_000:
+                        raise ValueError
+                    start = data['start']
+                    if start is not None and not isinstance(start, str):
+                        raise ValueError
+                    if state == 'RUNNING' and not start:
+                        raise ValueError
+                if state not in ('RUNNING', 'STOPPED') or type(run) is not int or not 0 <= run < 2**53:
+                    raise ValueError
+            except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError, redis_lite.RedisError):
+                return {'error': 'Missing, stale or invalid E16 status'}
+            fresh = now >= self.until
+            self.owner, self.until = token, now + 5
+            return {'state': state, 'run': run, 'fresh': fresh, 'start': data.get('start') if source != 'file' else None}
+
+
 class Sessions:
     def __init__(self, env, config_path):
         self.env, self.config_path = env, config_path
+        self.sync = AutoSync(env.get('E16_STATUS_FILE'), env)
         self.base = Path(env['SESSION_OUT_BASE'])
         self.data = Path(env['SESSION_DATA_DIR'])
         self.base.mkdir(parents=True, exist_ok=True)
@@ -621,13 +681,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ('/start', '/prepare', '/run-settings', '/run-comment'):
+        if path not in ('/start', '/prepare', '/run-settings', '/run-comment', '/auto-sync'):
             return self.send(404, 'not found', 'text/plain')
         # Only accept requests from these pages (same host), not from other sites.
         origin = self.headers.get('Origin') or self.headers.get('Referer') or ''
         host = self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or ''
         if urllib.parse.urlsplit(origin).netloc != host:
-            if path in ('/run-settings', '/run-comment'):
+            if path in ('/run-settings', '/run-comment', '/auto-sync'):
                 return self.send(403, json.dumps({'error': 'the request did not come from this page'}), 'application/json')
             return self.send(403, render(self.sessions, 'Refused: the request did not come from this page.'))
         if path == '/prepare':
@@ -638,6 +698,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(303, '', headers=[('Location', './')])
         length = int(self.headers.get('Content-Length') or 0)
         form = urllib.parse.parse_qs(self.rfile.read(min(length, 4096)).decode(), keep_blank_values=True)
+        if path == '/auto-sync':
+            result = self.sessions.sync.poll(form.get('token', [''])[0])
+            return self.send(200, json.dumps(result), 'application/json')
         if path == '/run-comment':
             try:
                 result = self.sessions.set_comment(form.get('comment', [''])[0])
