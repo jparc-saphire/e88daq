@@ -44,6 +44,10 @@ function reject(fn) {
 }
 reject(() => poll('RUNNING'));
 poll('STOPPED');
+reject(() => FollowE16(client, {state:'RUNNING', run:3, start:'new', fresh:false}));
+FollowE16(client, {state:'RUNNING', run:4, start:'new', fresh:false});
+reject(() => FollowE16(client, {state:'RUNNING', run:4, start:'other', fresh:false}));
+client.last = {state:'RUNNING', run:3};
 poll('RUNNING');
 poll('RUNNING');
 allowed = ['STOP'];
@@ -56,3 +60,31 @@ allowed = ['RUN'];
 poll('STOPPED');
 if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
 """], check=True)
+
+    def test_redis_sources(self):
+        from fake_redis import FakeRedis
+        server = FakeRedis()
+        self.addCleanup(server.close)
+        env = {'E16_SOURCE': 'redis', 'E16_HEARTBEAT_HASH': 'beat'}
+        for source, db in [('METRICS', 1), ('RUN', 2)]:
+            env.update({'E16_' + source + '_' + key: str(value) for key, value in
+                        [('HOST', '127.0.0.1'), ('PORT', server.port), ('DB', db)]})
+        sync = m.AutoSync(None, env)
+        token = 'a' * 32
+        field = b'TrgBuilder-0'
+        metrics = server.dbs[1]
+        metrics[b'metrics:state-id'] = {field: b'11'}
+        server.dbs[2][b'run_info:latest_run_number'] = b'41'
+        self.assertIn('error', sync.poll(token))
+        metrics[b'beat'] = {field: str(m.time.time()).encode()}
+        self.assertEqual(sync.poll(token)['state'], 'STOPPED')
+        metrics[b'metrics:state-id'][field] = b'12'
+        metrics[b'metrics:start_time'] = {field: b'new'}
+        server.dbs[2][b'run_info:latest_run_number'] = b'42'
+        self.assertEqual(sync.poll(token), dict(state='RUNNING', run=42, start='new', fresh=False))
+        for state in (b'2', b'3', b'13', b'99'):
+            metrics[b'metrics:state-id'][field] = state
+            self.assertIn('error', sync.poll(token))
+        metrics[b'metrics:state-id'][field] = b'11'
+        metrics[b'beat'][field] = b'1'
+        self.assertIn('error', sync.poll(token))

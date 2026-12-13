@@ -187,3 +187,20 @@ polling stops. Manual transitions cancel tracking in that page. Coordinate
 manual operations across clients separately. Browser suspension, missed
 transitions, stale input (over three seconds) or a lost connection can leave
 E88 running. Check E88 manually before rearming. Closing the page sends no STOP.
+
+For direct Redis reads, unset `E16_STATUS_FILE` and set `E16_SOURCE=redis`.
+Supply `E16_METRICS_HOST`, `E16_METRICS_PORT`, `E16_METRICS_DB` and
+`E16_RUN_HOST`, `E16_RUN_PORT`, `E16_RUN_DB` independently. Use only
+approved read-only endpoints supporting plain RESP and SELECT without
+authentication. Never put credentials in these fields.
+
+Set `E16_HEARTBEAT_HASH` to a verified metrics hash whose field
+`TrgBuilder-0` records the Unix time in seconds of the latest state
+publication, including while READY. This is a provisional requirement.
+Leave sync disabled until the producer and timestamp semantics are verified.
+The reader checks that field within three seconds of server time.
+It reads the same device's `metrics:state-id` and `metrics:start_time`
+before and after GET of `run_info:latest_run_number`. Only READY (11)
+and RUNNING (12) are mapped to STOPPED and RUNNING. Both run number
+and start time must change on entry to RUNNING. Other states or inconsistent
+reads disarm tracking. Verify the actual ordering before using automatic control.

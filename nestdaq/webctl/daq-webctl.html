@@ -894,6 +894,12 @@
                     throw Error('Arm with E16 STOPPED and E88 READY');
             } else {
                 if (sample.fresh) throw Error('Polling interrupted');
+                if (running && client.last.state === sample.state &&
+                    (sample.run !== client.last.run || sample.start !== client.last.start))
+                    throw Error('Missed E16 run boundary');
+                if (running && client.last.state !== sample.state && sample.start != null &&
+                    (sample.start === client.last.start || sample.run === client.last.run))
+                    throw Error('Unconfirmed E16 run boundary');
                 if (client.pending) {
                     if (mode.allowed.includes(client.pending)) client.pending = null;
                     else if (Date.now() > client.deadline) throw Error('Check E88 transition');
@@ -904,8 +910,6 @@
                         return;
                     }
                 }
-                if (running && client.last.state === sample.state && sample.run !== client.last.run)
-                    throw Error('Missed E16 run boundary');
                 if (client.last.state !== sample.state) {
                     const cmd = running ? 'RUN' : 'STOP';
                     if (!mode.allowed.includes(cmd)) throw Error('Unexpected E88 state');
