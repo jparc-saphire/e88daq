@@ -82,6 +82,14 @@ if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
         metrics[b'metrics:start_time'] = {field: b'new'}
         server.dbs[2][b'run_info:latest_run_number'] = b'42'
         self.assertEqual(sync.poll(token), dict(state='RUNNING', run=42, start='new', fresh=False))
+        del env['E16_HEARTBEAT_HASH']
+        key = b'metrics:last-update-ns'
+        for invalid in (b'bad', b'1', str(m.time.time_ns() + 10**10).encode(), str(int(m.time.time())).encode()):
+            metrics[key] = {field: invalid}
+            self.assertIn('error', sync.poll(token))
+        metrics[key] = {field: str(m.time.time_ns()).encode()}
+        self.assertEqual(sync.poll(token)['run'], 42)
+        env['E16_HEARTBEAT_HASH'] = 'beat'
         for state in (b'2', b'3', b'13', b'99'):
             metrics[b'metrics:state-id'][field] = state
             self.assertIn('error', sync.poll(token))

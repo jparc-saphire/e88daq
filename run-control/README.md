@@ -194,11 +194,12 @@ Supply `E16_METRICS_HOST`, `E16_METRICS_PORT`, `E16_METRICS_DB` and
 approved read-only endpoints supporting plain RESP and SELECT without
 authentication. Never put credentials in these fields.
 
-Set `E16_HEARTBEAT_HASH` to a verified metrics hash whose field
-`TrgBuilder-0` records the Unix time in seconds of the latest state
-publication, including while READY. This is a provisional requirement.
-Leave sync disabled until the producer and timestamp semantics are verified.
-The reader checks that field within three seconds of server time.
+The default freshness check reads the `TrgBuilder-0` field of
+`metrics:last-update-ns` as Unix nanoseconds. A custom `E16_HEARTBEAT_HASH`
+with a different name must use Unix seconds. Verify the producer, clock
+alignment and update cadence before enabling sync. The reader rejects future
+timestamps and samples older than three seconds. This timestamp tracks
+process metrics. State changes are written separately and may lag.
 It reads the same device's `metrics:state-id` and `metrics:start_time`
 before and after GET of `run_info:latest_run_number`. Only READY (11)
 and RUNNING (12) are mapped to STOPPED and RUNNING. Both run number

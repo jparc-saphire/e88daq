@@ -211,16 +211,21 @@ def e16_snapshot(env):
             raise ValueError
         return redis_lite.commands(port, commands, host=host, db=db, timeout=0.25)
 
+    heartbeat_key = env.get('E16_HEARTBEAT_HASH', 'metrics:last-update-ns')
+
     def metrics():
         return read('METRICS', [('HGET', key, 'TrgBuilder-0') for key in
-                                ('metrics:state-id', 'metrics:start_time', env['E16_HEARTBEAT_HASH'])])
+                                ('metrics:state-id', 'metrics:start_time', heartbeat_key)])
 
     before = metrics()
     number, = read('RUN', [('GET', 'run_info:latest_run_number')])
     state, start, heartbeat = metrics()
     if before[:2] != [state, start] or not number or not number.isdigit():
         raise ValueError
-    if not 0 <= time.time() - float(heartbeat) <= 3:
+    if heartbeat_key == 'metrics:last-update-ns':
+        if not heartbeat or not heartbeat.isdigit() or not 0 <= time.time_ns() - int(heartbeat) <= 3_000_000_000:
+            raise ValueError
+    elif not 0 <= time.time() - float(heartbeat) <= 3:
         raise ValueError
     if state == b'12' and not start:
         raise ValueError
