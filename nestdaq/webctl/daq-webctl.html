@@ -900,8 +900,12 @@
             const running = sample.state === 'RUNNING';
             syncNote.textContent = 'E16 run ' + sample.run + ' ' + sample.state;
             if (!client.last) {
-                if (running || !mode.allowed.includes('RUN'))
-                    throw Error('Arm with E16 STOPPED and E88 READY');
+                // Adopt a manual run only once all selected devices report RUNNING.
+                if (!mode.allowed.includes(running ? 'STOP' : 'RUN'))
+                    throw Error(running ? 'E16 is running. Wait for all E88 devices to be RUNNING'
+                                        : 'E16 is stopped. Wait for all E88 devices to be READY');
+                client.active = running;
+                if (running) syncNote.textContent += ' / following current E88 run';
                 client.last = sample;
                 client.validAt = now;
                 return;
@@ -909,7 +913,7 @@
             if (sample.fresh) throw Error('Polling interrupted');
             client.validAt = now;
 
-            // Keep the identity of the run we actually started through STOP and READY.
+            // Keep the identity of the run we are following through STOP and READY.
             // A short STOP must survive a slow E88 RUN transition.
             const previous = client.last;
             if (sample.run < previous.run) throw Error('E16 run number went backwards');
@@ -983,7 +987,7 @@
 
         syncBox.checked = false;
         syncBox.onchange = () => {
-            if (!syncBox.checked || !confirm('Automatically RUN and STOP E88 with E16 while this page is open?'))
+            if (!syncBox.checked || !confirm('Follow E16 while this page is open? If both are RUNNING, E16 will control when the current E88 run stops.'))
                 return DisableSync('');
             const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
                 x => x.toString(16).padStart(2, '0')).join('');
