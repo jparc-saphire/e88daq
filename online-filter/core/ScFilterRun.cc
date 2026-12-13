@@ -165,6 +165,11 @@ void ScFilterRun::JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::st
   ++fCounts.scMrpcPass;
   reasons = "sc-mrpc";
   if (fOptions.kind != FilterKind::kScMrpcPairs && fOptions.kind != FilterKind::kB2ttSc) return;
+  PruneScMrpc(data);
+}
+
+// The copy of the parsed time frame (fView) without the SC and MRPC hits that have no partner on the other side.
+void ScFilterRun::PruneScMrpc(const std::uint8_t* data) {
   ScMrpcPruneResult pr;
   fScMrpc.Prune(fView, data, fPruned, pr);
   fUsePruned = true;
@@ -202,16 +207,7 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
       if (m.pass) {
         ++fCounts.scMrpcPass;
         reasons = "sc-mrpc";
-        if (fOptions.kind == FilterKind::kScMrpcPairs) {
-          ScMrpcPruneResult pr;
-          fScMrpc.Prune(fView, data, fPruned, pr);
-          fUsePruned = true;
-          ++fCounts.prunedFrames;
-          fCounts.pruned.leadingKept += pr.leadingKept;
-          fCounts.pruned.leadingDropped += pr.leadingDropped;
-          fCounts.pruned.trailingKept += pr.trailingKept;
-          fCounts.pruned.trailingDropped += pr.trailingDropped;
-        }
+        if (fOptions.kind == FilterKind::kScMrpcPairs) PruneScMrpc(data);
       }
     }
   } else if (fOptions.kind == FilterKind::kB2ttSc) {
@@ -229,6 +225,7 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
         if (b.pass) {
           ++fCounts.b2ttPass;
           reasons = "b2tt-sc";
+          PruneScMrpc(data);  // as in sc-mrpc-pairs: the SC and MRPC hits without a partner are not written
         }
       } else {
         ++fCounts.b2ttWarmupFrames;

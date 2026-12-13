@@ -172,7 +172,7 @@ int main() {
     CHECK(!g.Configure(def, map, bad, error));
   }
 
-  // A run with kind b2tt-sc: before the calibration it decides as sc-mrpc-pairs (pruned output), then with the gate.
+  // A run with kind b2tt-sc: before the calibration it decides as sc-mrpc-pairs, then with the gate; the output is pruned in both cases.
   {
     std::ofstream("bt_set.txt") << "#! format settings v1\ntdc_lsb_ns 0.0009765625\nb2tt_data_type 0x2b\nsc_pair_window 50\n"
                                    "mrpc_pair_window 50\ne88sw_mrpc -50 50\nb2tt_slope 8\nb2tt_records 3\n";
@@ -205,23 +205,27 @@ int main() {
     CHECK(out < Bytes(w1));
     // Warm-up without an MRPC pair: not kept. Its record completes the calibration.
     CHECK(!process(Frame(301, ScPair(0, 2000), {{60000, 900}}), out));
-    // Ready: kept by the gate, whole; not kept when the SC pair is outside the gate, even with an MRPC pair.
+    // Ready: kept by the gate, with the unpaired SC hit removed; not kept when the SC pair is outside the gate, even with an MRPC pair.
     const auto g1 = Frame(302, Cat(ScPair(2, 5000 - 1050), {{6, 9000}}), {{5000, 300}});
     CHECK(process(g1, out));
-    CHECK_EQ(out, Bytes(g1));
+    CHECK(out < Bytes(g1));
+    // The lowest delay of the last three records is now 300 ns, so the base is 5300.
+    const auto g2 = Frame(304, ScPair(2, 5300 - 1050), {{5000, 300}});
+    CHECK(process(g2, out));
+    CHECK_EQ(out, Bytes(g2));  // nothing to remove
     CHECK(!process(Frame(303, Cat(ScPair(2, 3000), MrpcPair(1, 3010)), {{5000, 300}}), out));
     CHECK_EQ(run.Counts().b2ttWarmupFrames, std::uint64_t{2});
-    CHECK_EQ(run.Counts().b2ttReadyFrames, std::uint64_t{2});
-    CHECK_EQ(run.Counts().b2ttPass, std::uint64_t{1});
+    CHECK_EQ(run.Counts().b2ttReadyFrames, std::uint64_t{3});
+    CHECK_EQ(run.Counts().b2ttPass, std::uint64_t{2});
     CHECK_EQ(run.Counts().scMrpcPass, std::uint64_t{1});
-    CHECK_EQ(run.Counts().prunedFrames, std::uint64_t{1});
-    CHECK_EQ(run.Counts().b2ttRecords, std::uint64_t{5});
+    CHECK_EQ(run.Counts().prunedFrames, std::uint64_t{3});
+    CHECK_EQ(run.Counts().b2ttRecords, std::uint64_t{6});
     const std::string summary = run.End();
     CHECK(summary.find("\"filter\": \"b2tt_sc\"") != std::string::npos);
     CHECK(summary.find("\"b2tt_sc_gate_ns\": [-1100, -1000]") != std::string::npos);
     CHECK(summary.find("\"b2tt_slope_ns_per_tick\": 8") != std::string::npos);
     CHECK(summary.find("\"b2tt_records\": 3") != std::string::npos);
-    CHECK(summary.find("\"b2tt_pass\": 1") != std::string::npos);
+    CHECK(summary.find("\"b2tt_pass\": 2") != std::string::npos);
     std::ifstream marks("bt.marks.tsv");
     std::string line;
     std::getline(marks, line);
