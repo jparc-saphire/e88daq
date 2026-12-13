@@ -213,7 +213,13 @@ the timestamp of a stale upstream sample. Without this setting sync is unavailab
 Keep one controller page open, select all devices, enable auto increment and
 check Auto sync mode while E88 is READY and E16 is STOPPED. The page polls
 once per second and sends ordinary RUN and STOP commands on observed changes.
-E88 keeps its own run numbering. A second page must wait five seconds after
+A higher E16 run number during RUNNING triggers STOP even if the intervening
+STOPPED sample was missed. With start times, both fields must change to confirm
+the new run. The controller waits for E88 READY and checks the latest E16
+state before starting again. A STOP observed during startup is retained.
+A missing or invalid sample suspends commands for up to three seconds from
+the last valid poll. Continued failure or loss of the polling lease disarms
+tracking. E88 keeps its own run numbering. A second page must wait five seconds after
 polling stops. Manual transitions cancel tracking in that page. Coordinate
 manual operations across clients separately. Browser suspension, missed
 transitions, stale input (over three seconds) or a lost connection can leave
