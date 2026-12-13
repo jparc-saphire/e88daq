@@ -219,7 +219,10 @@ the new run. The controller waits for E88 READY and checks the latest E16
 state before starting again. A STOP observed during startup is retained.
 A missing or invalid sample suspends commands for up to three seconds from
 the last valid poll. Continued failure or loss of the polling lease disarms
-tracking. E88 keeps its own run numbering. A second page must wait five seconds after
+tracking. An armed page retries a timed-out two-second status request once
+if the last valid poll was less than four seconds ago. No transition is
+retried. A response after a five-second gap cannot trigger a command.
+E88 keeps its own run numbering. A second page must wait five seconds after
 polling stops. Manual transitions cancel tracking in that page. Coordinate
 manual operations across clients separately. Browser suspension, missed
 transitions, stale input (over three seconds) or a lost connection can leave

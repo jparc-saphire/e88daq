@@ -949,7 +949,7 @@
             PressTransition(document.querySelector('button[data-command="' + cmd + '"]'), true);
         }
 
-        async function PollSync(client) {
+        async function PollSync(client, retry = false) {
             if (syncClient !== client) return;
             const abort = new AbortController();
             const timer = setTimeout(() => abort.abort(), 2000);
@@ -960,11 +960,24 @@
                 if (!response.ok) throw Error('Status request failed');
                 const sample = await response.json();
                 if (syncClient !== client) return;
-                if (Date.now() - start >= 2000) throw Error('Late response');
+                if (abort.signal.aborted || Date.now() - start >= 2000) {
+                    abort.abort();
+                    throw Error('E16 status request timed out');
+                }
+                if (client.last && Date.now() - client.validAt >= 5000)
+                    throw Error('E16 polling gap reached 5 seconds');
                 FollowE16(client, sample);
                 setTimeout(() => PollSync(client), 1000);
             } catch (error) {
-                if (syncClient === client) DisableSync(error.message + '. Check E88 manually.');
+                if (syncClient !== client) return;
+                // Retry only a timed-out status read, never a transition or a rejected lease.
+                if (abort.signal.aborted && !retry && client.last && Date.now() - client.validAt < 4000) {
+                    syncNote.textContent = 'E16 status request timed out. Retrying once (no commands)';
+                    setTimeout(() => PollSync(client, true), 0);
+                    return;
+                }
+                const reason = abort.signal.aborted ? 'E16 status request timed out (2 s)' : error.message;
+                DisableSync(reason.replace(/[. ]+$/, '') + '. Check E88 manually.');
             } finally { clearTimeout(timer); }
         }
 
