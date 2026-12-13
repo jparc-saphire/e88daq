@@ -88,6 +88,57 @@ reject(() => FollowE16(client, stale));
 check('RUN,STOP,RUN,STOP,RUN,STOP');
 """], check=True)
 
+    @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
+    def test_controller_timeout(self):
+        page = (m.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
+        poll = page[page.index('async function PollSync'):page.index('syncBox.checked = false;', page.index('async function PollSync'))]
+        subprocess.run(['gjs', '-c', poll + """
+let now = 1000, timer, queued, syncClient, reason, calls = 0;
+const syncNote = {}, URLSearchParams = class {};
+const AbortController = class {
+    constructor() { this.signal = {aborted:false}; }
+    abort() { this.signal.aborted = true; }
+};
+Date.now = () => now;
+function setTimeout(fn, ms) { if (ms === 2000) timer = fn; else queued = fn; }
+function clearTimeout() { timer = null; }
+function DisableSync(message) { reason = message; syncClient = null; }
+function FollowE16(client, sample) { calls++; }
+let timeout = true;
+async function fetch() {
+    if (timeout) { now += 2000; timer(); throw Error('The operation was aborted.'); }
+    return {ok:true, json:async () => ({})};
+}
+function check(ok) { if (!ok) throw Error('unexpected polling result'); }
+async function test() {
+    syncClient = {last:{}, validAt:0};
+    await PollSync(syncClient);
+    check(!reason && !calls && queued);
+    timeout = false;
+    await queued();
+    check(calls === 1 && !reason);
+    timeout = true;
+    syncClient = {last:{}, validAt:now};
+    await PollSync(syncClient);
+    await queued();
+    check(!syncClient && reason.includes('timed out') && calls === 1);
+    timeout = false;
+    syncClient = {last:{}, validAt:now-5000};
+    await PollSync(syncClient);
+    check(!syncClient && reason.includes('gap') && calls === 1);
+    timeout = true;
+    syncClient = {last:{}, validAt:now};
+    await PollSync(syncClient);
+    syncClient = null;
+    timeout = false;
+    await queued();
+    check(calls === 1);
+}
+const loop = imports.mainloop;
+test().then(() => loop.quit('test'), e => {logError(e); imports.system.exit(1);});
+loop.run('test');
+"""], check=True, timeout=10)
+
     def test_redis_sources(self):
         from fake_redis import FakeRedis
         server = FakeRedis()
