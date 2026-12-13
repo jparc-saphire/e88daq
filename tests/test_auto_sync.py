@@ -124,6 +124,7 @@ check('STOP,RUN');
         page = (m.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
         poll = page[page.index('async function PollSync'):page.index('syncBox.checked = false;', page.index('async function PollSync'))]
         subprocess.run(['gjs', '-c', poll + """
+const document = {visibilityState:'visible'};
 let now = 1000, timer, queued, syncClient, reason, calls = 0;
 const syncNote = {}, URLSearchParams = class {};
 const AbortController = class {
@@ -136,7 +137,8 @@ function clearTimeout() { timer = null; }
 function DisableSync(message) { reason = message; syncClient = null; }
 function FollowE16(client, sample) { calls++; }
 let timeout = true;
-async function fetch() {
+async function fetch(url) {
+    check(url === 'session/auto-sync?poll=' + now);
     if (timeout) { now += 2000; timer(); throw Error('The operation was aborted.'); }
     return {ok:true, json:async () => ({})};
 }
@@ -153,6 +155,10 @@ async function test() {
     await PollSync(syncClient);
     await queued();
     check(!syncClient && reason.includes('timed out') && calls === 1);
+    check(reason.includes('retry, waiting for headers, 2000 ms') && reason.includes('previous poll=3000'));
+    syncClient = {};
+    await PollSync(syncClient);
+    check(!syncClient && reason.includes('initial') && reason.includes('visible, poll=7000'));
     timeout = false;
     syncClient = {last:{}, validAt:now-5000};
     await PollSync(syncClient);
@@ -169,6 +175,29 @@ const loop = imports.mainloop;
 test().then(() => loop.quit('test'), e => {logError(e); imports.system.exit(1);});
 loop.run('test');
 """], check=True, timeout=10)
+
+    def test_status_request_timing(self):
+        import io
+        from unittest.mock import Mock, patch
+        for duration in (0.125, 0.75):
+            handler = object.__new__(m.Handler)
+            handler.path = '/auto-sync?poll=12345'
+            body = b'token=' + b'a' * 32
+            handler.headers = {'Origin': 'http://test', 'Host': 'test', 'Content-Length': str(len(body))}
+            handler.rfile = io.BytesIO(body)
+            handler.sessions = Mock()
+            handler.sessions.sync.poll.return_value = {'state': 'STOPPED'}
+            handler.send = Mock()
+            handler.log_message = Mock()
+            with patch.object(m.time, 'monotonic', side_effect=[1, 1 + duration]):
+                handler.do_POST()
+            handler.sessions.sync.poll.assert_called_once_with('a' * 32)
+            self.assertEqual(handler.send.call_args.kwargs['headers'],
+                             [('Server-Timing', f'e16;dur={duration * 1000:.1f}')])
+            if duration >= 0.5:
+                self.assertEqual(handler.log_message.call_args.args[1:], (750, '12345'))
+            else:
+                handler.log_message.assert_not_called()
 
     def test_redis_sources(self):
         from fake_redis import FakeRedis

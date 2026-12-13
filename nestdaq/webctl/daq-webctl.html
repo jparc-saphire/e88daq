@@ -958,11 +958,16 @@
             const abort = new AbortController();
             const timer = setTimeout(() => abort.abort(), 2000);
             const start = Date.now();
+            const attempt = retry ? 'retry' : client.last ? 'tracking' : 'initial';
+            let stage = 'waiting for headers';
             try {
-                const response = await fetch('session/auto-sync', { method: 'POST',
+                // The timestamp also appears in the HTTP access log. Keep the lease token private.
+                const response = await fetch('session/auto-sync?poll=' + start, { method: 'POST',
                     body: new URLSearchParams({ token: client.token }), signal: abort.signal });
-                if (!response.ok) throw Error('Status request failed');
+                if (!response.ok) throw Error('Status request failed (HTTP ' + response.status + ')');
+                stage = 'reading response';
                 const sample = await response.json();
+                stage = 'response processed late';
                 if (syncClient !== client) return;
                 if (abort.signal.aborted || Date.now() - start >= 2000) {
                     abort.abort();
@@ -974,13 +979,21 @@
                 setTimeout(() => PollSync(client), 1000);
             } catch (error) {
                 if (syncClient !== client) return;
+                const elapsed = Date.now() - start;
+                const gap = client.last ? (Date.now() - client.validAt) + ' ms' : 'none';
+                const detail = attempt + ', ' + stage + ', ' + elapsed + ' ms, last valid age ' +
+                    gap + ', ' + document.visibilityState + ', poll=' + start;
                 // Retry only a timed-out status read, never a transition or a rejected lease.
                 if (abort.signal.aborted && !retry && client.last && Date.now() - client.validAt < 4000) {
+                    client.failedPoll = start;
                     syncNote.textContent = 'E16 status request timed out. Retrying once (no commands)';
                     setTimeout(() => PollSync(client, true), 0);
                     return;
                 }
-                const reason = abort.signal.aborted ? 'E16 status request timed out (2 s)' : error.message;
+                const reason = abort.signal.aborted
+                    ? 'E16 status request timed out (' + detail +
+                      (retry ? ', previous poll=' + client.failedPoll : '') + ')'
+                    : error.message;
                 DisableSync(reason.replace(/[. ]+$/, '') + '. Check E88 manually.');
             } finally { clearTimeout(timer); }
         }
