@@ -1,5 +1,6 @@
 """Read trigger-builder metrics and publish one atomic snapshot per second."""
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -46,7 +47,10 @@ def e16_snapshot(env):
 
 
 def publish(path, env):
-    snapshot = e16_snapshot(env)
+    write_snapshot(path, e16_snapshot(env))
+
+
+def write_snapshot(path, snapshot, mode=0o644):
     raw = json.dumps(snapshot).encode()
     if len(raw) > 4096:
         raise ValueError
@@ -55,7 +59,7 @@ def publish(path, env):
         try:
             stream.write(raw)
             stream.flush()
-            os.fchmod(stream.fileno(), 0o644)
+            os.fchmod(stream.fileno(), mode)
             os.fsync(stream.fileno())
             stream.close()
             os.replace(tmp, path)
@@ -81,22 +85,70 @@ def check_mount(directory):
     raise ValueError('output directory is not on NFS')
 
 
+def receive(directory, stream):
+    """Accept only fresh snapshots in a private, administrator-selected directory."""
+    info = directory.stat()
+    if not directory.is_absolute() or directory.resolve() != directory or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('expected a private directory owned by this account')
+    path = directory / 'status.json'
+    with (directory / '.receiver.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        previous = 0
+        while True:
+            line = stream.readline(4098)
+            if not line:
+                return
+            if len(line) > 4097 or not line.endswith(b'\n'):
+                raise ValueError('invalid frame')
+            data = json.loads(line)
+            if not isinstance(data, dict) or set(data) != {'updated_ns', 'state', 'run', 'start'}:
+                raise ValueError('unexpected fields')
+            stamp, run = data['updated_ns'], data['run']
+            state, start = data['state'], data['start']
+            if type(stamp) is not int or not 0 <= time.time_ns() - stamp <= 3_000_000_000:
+                raise ValueError('stale sample')
+            if type(run) is not int or not 0 <= run < 2**53 or state not in ('RUNNING', 'STOPPED'):
+                raise ValueError('invalid state or run')
+            if start is not None and not isinstance(start, str) or state == 'RUNNING' and not start:
+                raise ValueError('invalid start')
+            if stamp < previous:
+                raise ValueError('out of order')
+            write_snapshot(path, data, 0o600)
+            previous = stamp
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('directory', type=Path, nargs='?')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--stream', action='store_true', help='emit newline-delimited JSON to stdout')
+    mode.add_argument('--receive', action='store_true', help='read snapshots from stdin')
     parser.add_argument('--once', action='store_true')
     args = parser.parse_args()
     try:
-        check_mount(args.directory)
-    except (OSError, ValueError, StopIteration) as exc:
+        if args.stream != (args.directory is None):
+            parser.error('supply a directory only for NFS or receive mode')
+        if args.receive:
+            if args.once or os.environ.get('SSH_ORIGINAL_COMMAND') != 'e16-status':
+                parser.error('expected the e16-status SSH command')
+            receive(args.directory, sys.stdin.buffer)
+            return 0
+        if not args.stream:
+            check_mount(args.directory)
+    except (OSError, ValueError, StopIteration, RecursionError) as exc:
         parser.error(str(exc))
     while True:
         began = time.monotonic()
         try:
-            publish(Path('status.json'), os.environ)
+            if args.stream:
+                print(json.dumps(e16_snapshot(os.environ)), flush=True)
+            else:
+                publish(Path('status.json'), os.environ)
+        except BrokenPipeError:
+            return 1
         except (OSError, ValueError, KeyError, TypeError, OverflowError, redis_lite.RedisError) as exc:
             print('No snapshot published:', type(exc).__name__, file=sys.stderr)
-            if args.once:
+            if args.once or args.stream:
                 return 1
         if args.once:
             return 0

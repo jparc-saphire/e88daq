@@ -142,3 +142,51 @@ if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
                                     capture_output=True, text=True)
             self.assertIn('not on NFS', result.stderr)
             self.assertEqual(list(Path(root).iterdir()), [])
+
+    def test_ssh_receiver(self):
+        import e16_status
+        import io
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            path = directory / 'status.json'
+            sample = dict(updated_ns=m.time.time_ns(), state='RUNNING', run=42, start='new')
+            def frame(**changes):
+                return (json.dumps({**sample, **changes}) + '\n').encode()
+            e16_status.receive(directory, io.BytesIO(frame() + frame(state='STOPPED')))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            sync = m.AutoSync(path, {'E16_SOURCE': 'export'})
+            self.assertEqual(sync.poll('c' * 32)['state'], 'STOPPED')
+            old = path.read_bytes()
+            for bad in (frame(updated_ns=1), frame(run=True), frame(start=None), frame(state='ERROR'),
+                        frame(extra='x'), frame()[:-1], b'x' * 4097 + b'\n', b'[]\n'):
+                with self.assertRaises(ValueError):
+                    e16_status.receive(directory, io.BytesIO(bad))
+                self.assertEqual(path.read_bytes(), old)
+            with self.assertRaises(ValueError):
+                e16_status.receive(directory, io.BytesIO(frame() + frame(updated_ns=sample['updated_ns']-1)))
+
+    def test_ssh_cli(self):
+        import e16_status
+        import sys
+        from fake_redis import FakeRedis
+        server = FakeRedis()
+        self.addCleanup(server.close)
+        field = b'TrgBuilder-0'
+        server.dbs[1].update({b'metrics:state-id': {field: b'12'}, b'metrics:start_time': {field: b'new'},
+                              b'metrics:last-update-ns': {field: str(m.time.time_ns()).encode()}})
+        server.data[b'run_info:latest_run_number'] = b'42'
+        env = {}
+        for source, db in [('METRICS', 1), ('RUN', 0)]:
+            for key, value in [('HOST', '127.0.0.1'), ('PORT', server.port), ('DB', db)]:
+                env['E16_' + source + '_' + key] = str(value)
+        cli = [sys.executable, e16_status.__file__]
+        raw = subprocess.check_output(cli + ['--stream', '--once'], env=env)
+        with tempfile.TemporaryDirectory() as root:
+            receiver = cli + ['--receive', root]
+            refused = subprocess.run(receiver, input=raw, env={'SSH_ORIGINAL_COMMAND': 'other'}, capture_output=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse((Path(root) / 'status.json').exists())
+            subprocess.run(receiver, input=raw, env={'SSH_ORIGINAL_COMMAND': 'e16-status'}, check=True)
+            sync = m.AutoSync(Path(root) / 'status.json', {'E16_SOURCE': 'export'})
+            self.assertEqual(sync.poll('a' * 32)['run'], 42)

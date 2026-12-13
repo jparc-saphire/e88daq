@@ -228,3 +228,36 @@ run start value. Restrict write access to the trusted producer, since file
 changes can drive run transitions. Keep clocks synchronized and verify
 actual observations before enabling tracking. A blocked NFS write can stall
 the publisher. Stop the publisher before unmounting.
+
+### Stream status over SSH without a shared filesystem
+
+Use a dedicated key approved for status transfer. Keep the private key
+on the producer. Install the two Python files listed above in a trusted
+directory on each host. On the receiver, use the session server account
+and a separate local directory owned by that account with mode 0700.
+The receiver writes only status.json (0600) and a lock in that directory.
+Use a verified client address and absolute paths in the receiving account's
+authorized_keys entry. Replace the placeholders before installation.
+
+```text
+restrict,from="<producer-address>",command="/usr/bin/python3 /absolute/code/e16_status.py --receive /absolute/private/status" ssh-ed25519 <public-key>
+```
+
+This key can supply run transitions. Protect it accordingly. Verify the
+host key independently. Export the six Redis settings on the producer.
+Run the following in Bash with the destination and key variables set.
+
+```bash
+set -o pipefail
+python3 e16_status.py --stream --once |
+  ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+    -o ControlPath=none -o ClearAllForwardings=yes -i "$STATUS_KEY" "$STATUS_DEST" e16-status
+```
+
+Test with tracking off. Verify the file, timestamp units, clock alignment
+and run ordering. For continuous operation omit --once. One SSH session
+carries the stream. Invalid samples or a lost connection require a manual
+restart. A disconnected receiver leaves the last file to expire. A blocked
+connection can hold the writer lock until it closes. Configure the session
+server with E16_SOURCE=export and E16_STATUS_FILE pointing to the received
+status.json. Never run both publishers against the same file.
