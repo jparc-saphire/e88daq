@@ -140,6 +140,8 @@ class ReconfigTests(unittest.TestCase):
             self.assertIn('action="reconfig"', page)
             self.assertIn('onsubmit="return confirm(', page)
             self.assertIn('Last reconfiguration', page)
+            self.assertLess(page.index('action="start"'), page.index('action="reconfig"'))
+            self.assertLess(page.index('action="prepare"'), page.index('action="start"'))
             rows = [json.loads(x) for x in (pathlib.Path(d) / 'out' / 'sessions.jsonl').read_text().splitlines()]
             self.assertEqual(rows[-1]['action'], 'reconfig')
 

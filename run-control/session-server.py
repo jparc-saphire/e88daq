@@ -666,8 +666,6 @@ def render_page(sessions, message=''):
 <button type="submit">Prepare boards</button>
 <span class="muted">Initializes the HR-TDC boards that are not READY (needed after a power cycle or when a session
 says "prepare required"). Boards that are READY are not touched.</span>{done}</form>''')
-        if sessions.reconfig_command():
-            parts.append(render_reconfig(sessions.reconfig_state(), esc))
         proposed = sessions.next_run_number()
         previous = sessions.previous_filter_settings()
         if previous:
@@ -683,6 +681,9 @@ says "prepare required"). Boards that are READY are not touched.</span>{done}</f
 <p><label><input type="checkbox" name="no_file" value="1"> Do not write data files (the online analyzer reads the data stream; no side-output filters)</label></p>
 {settings_note}
 <button type="submit">Start session</button></form>''')
+        if sessions.reconfig_command():
+            # Not part of the normal start: below the session form, so it is not pressed on the way.
+            parts.append(render_reconfig(sessions.reconfig_state(), esc))
     return PAGE.format(refresh=refresh, body='\n'.join(parts))
 
 
