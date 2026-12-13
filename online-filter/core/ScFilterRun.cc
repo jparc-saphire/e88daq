@@ -36,10 +36,12 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
   fTriggerConfig = TriggerConfig{};
   fScMrpcConfig = ScMrpcConfig{};
   fE16ScConfig = E16ScConfig{};
+  fB2ttConfig = B2ttScConfig{};
   if (options.kind == FilterKind::kSc && !BeginSc(options, run, error)) return false;
   if ((options.kind == FilterKind::kScMrpc || options.kind == FilterKind::kScMrpcPairs) && !BeginScMrpc(options, run, error)) return false;
   if (options.kind == FilterKind::kTrigger && !BeginTrigger(options, run, error)) return false;
   if (options.kind == FilterKind::kE16Sc && !BeginE16Sc(options, run, error)) return false;
+  if (options.kind == FilterKind::kB2ttSc && !BeginB2ttSc(options, run, error)) return false;
   struct stat st;
   if (::stat(marksPath.c_str(), &st) == 0) {
     error = marksPath + " exists; outputs are never overwritten";
@@ -50,7 +52,7 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
     error = "cannot create " + marksPath;
     return false;
   }
-  fMarks << "# input_index\ttime_frame_id\toutput_index\treasons\tsc_counters\tfirst_module\tfirst_segment\ttrigger_edges\tmrpc_pairs\tsc_mrpc_coincidences\te16_accepts\te16_sc_coincidences\n";
+  fMarks << "# input_index\ttime_frame_id\toutput_index\treasons\tsc_counters\tfirst_module\tfirst_segment\ttrigger_edges\tmrpc_pairs\tsc_mrpc_coincidences\te16_accepts\te16_sc_coincidences\tb2tt_ready\tb2tt_records\tb2tt_coincidences\n";
   return true;
 }
 
@@ -122,6 +124,57 @@ bool ScFilterRun::BeginE16Sc(const ScFilterOptions& options, std::uint64_t run, 
   return true;
 }
 
+bool ScFilterRun::BeginB2ttSc(const ScFilterOptions& options, std::uint64_t run, std::string& error) {
+  if (!BeginScMrpc(options, run, error)) {
+    error += " (b2tt-sc decides as sc-mrpc-pairs until its calibration is ready)";
+    return false;
+  }
+  const auto& st = fParams.settings;
+  fB2ttConfig.slopeNsPerTick = options.b2ttSlope > 0 ? options.b2ttSlope : st.Number("b2tt_slope", 0, -1);
+  fB2ttConfig.records = options.b2ttRecords > 0 ? options.b2ttRecords : static_cast<int>(st.Integer("b2tt_records", 0, -1));
+  if (options.haveB2ttGate) {
+    fB2ttConfig.gateLoNs = options.b2ttGateLoNs;
+    fB2ttConfig.gateHiNs = options.b2ttGateHiNs;
+  } else if (st.Has("b2tt_sc")) {
+    fB2ttConfig.gateLoNs = st.Number("b2tt_sc", 0, 0);
+    fB2ttConfig.gateHiNs = st.Number("b2tt_sc", 1, 0);
+  } else {
+    error = "no B2TT-SC gate: give --b2tt-sc-gate LO,HI or b2tt_sc in the settings";
+    return false;
+  }
+  fB2ttConfig.resetGapNs = options.b2ttResetGapS * 1e9;
+  fB2ttConfig.resetPerSpill = options.b2ttResetPerSpill;
+  fB2ttConfig.triggerType = options.b2ttTriggerType;
+  fB2ttConfig.scPairNs = fScMrpcConfig.scPairNs;
+  fB2ttConfig.tdcLsbNs = fScMrpcConfig.tdcLsbNs;
+  fB2ttConfig.b2ttDataType = fScMrpcConfig.b2ttDataType;
+  if (!fB2tt.Configure(fParams.detectors, fParams.channels, fB2ttConfig, error)) {
+    error += " (slope, records and gate come from --b2tt-slope, --b2tt-records, --b2tt-sc-gate or b2tt_slope, b2tt_records, b2tt_sc of the settings)";
+    return false;
+  }
+  return true;
+}
+
+// The sc-mrpc-pairs decision of one parsed time frame (fView): the reason and the pruned copy when it passes.
+void ScFilterRun::JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::string& reasons) {
+  m = fScMrpc.Judge(fView);
+  fCounts.scLeading += m.leading;
+  fCounts.scPairsSeen += m.scPairs;
+  fCounts.mrpcPairsSeen += m.mrpcPairs;
+  if (!m.pass) return;
+  ++fCounts.scMrpcPass;
+  reasons = "sc-mrpc";
+  if (fOptions.kind != FilterKind::kScMrpcPairs && fOptions.kind != FilterKind::kB2ttSc) return;
+  ScMrpcPruneResult pr;
+  fScMrpc.Prune(fView, data, fPruned, pr);
+  fUsePruned = true;
+  ++fCounts.prunedFrames;
+  fCounts.pruned.leadingKept += pr.leadingKept;
+  fCounts.pruned.leadingDropped += pr.leadingDropped;
+  fCounts.pruned.trailingKept += pr.trailingKept;
+  fCounts.pruned.trailingDropped += pr.trailingDropped;
+}
+
 bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   const std::uint64_t index = fCounts.received++;
   fCounts.bytesIn += size;
@@ -131,6 +184,7 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   TriggerResult t;
   ScMrpcResult m;
   E16ScResult e;
+  B2ttScResult b;
   std::uint32_t tfId = 0;
   if (size >= sizeof(::TimeFrame::Header)) tfId = reinterpret_cast<const ::TimeFrame::Header*>(data)->timeFrameId;
   if (fOptions.kind == FilterKind::kPrescale) {
@@ -158,6 +212,28 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
           fCounts.pruned.trailingKept += pr.trailingKept;
           fCounts.pruned.trailingDropped += pr.trailingDropped;
         }
+      }
+    }
+  } else if (fOptions.kind == FilterKind::kB2ttSc) {
+    if (!nda::format::ParseTimeFrame(data, size, fView, fLastError)) {
+      ++fCounts.malformed;
+      reasons = "malformed";  // never drop what cannot be judged
+    } else {
+      b = fB2tt.Judge(fView);  // every time frame: its records keep the calibration going
+      fCounts.b2ttRecords += b.records;
+      fCounts.b2ttPredicted += b.predicted;
+      fCounts.b2ttCoincidences += b.coincidences;
+      r.counters = b.scPairs;
+      if (b.readyAtStart) {
+        ++fCounts.b2ttReadyFrames;
+        if (b.pass) {
+          ++fCounts.b2ttPass;
+          reasons = "b2tt-sc";
+        }
+      } else {
+        ++fCounts.b2ttWarmupFrames;
+        JudgeScMrpc(data, m, reasons);
+        r.counters = m.scPairs;
       }
     }
   } else if (fOptions.kind == FilterKind::kE16Sc) {
@@ -207,7 +283,7 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   }
   if (reasons.empty()) return false;
   fMarks << index << '\t' << tfId << '\t' << fCounts.kept << '\t' << reasons << '\t' << r.counters << '\t' << r.module
-         << '\t' << r.segment << '\t' << t.edges << '\t' << m.mrpcPairs << '\t' << m.coincidences << '\t' << e.accepts << '\t' << e.coincidences << '\n';
+         << '\t' << r.segment << '\t' << t.edges << '\t' << m.mrpcPairs << '\t' << m.coincidences << '\t' << e.accepts << '\t' << e.coincidences << '\t' << (b.readyAtStart ? 1 : 0) << '\t' << b.records << '\t' << b.coincidences << '\n';
   ++fCounts.kept;
   fCounts.bytesOut += fUsePruned ? fPruned.size() : size;
   return true;
@@ -227,13 +303,21 @@ std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::strin
     js << ",\n  \"window_ns\": " << fConfig.windowNs << ",\n  \"tdc_lsb_ns\": " << fConfig.tdcLsbNs
      << ",\n  \"b2tt_data_type\": " << fConfig.b2ttDataType << ",\n  \"sc_counters\": " << fFilter.Counters().size()
      << ",\n  \"sc_channels\": " << fFilter.ChannelsUsed();
-  if (fOptions.kind == FilterKind::kScMrpc || fOptions.kind == FilterKind::kScMrpcPairs)
+  if (fOptions.kind == FilterKind::kB2ttSc)
+    js << ",\n  \"b2tt_slope_ns_per_tick\": " << fB2ttConfig.slopeNsPerTick << ",\n  \"b2tt_records\": " << fB2ttConfig.records
+       << ",\n  \"b2tt_sc_gate_ns\": [" << fB2ttConfig.gateLoNs << ", " << fB2ttConfig.gateHiNs << "],\n  \"b2tt_reset_gap_s\": "
+       << fB2ttConfig.resetGapNs * 1e-9 << ",\n  \"b2tt_reset_per_spill\": " << (fB2ttConfig.resetPerSpill ? "true" : "false")
+       << ",\n  \"b2tt_trigger_type\": " << fB2ttConfig.triggerType << ",\n  \"b2tt_ready_frames\": " << c.b2ttReadyFrames
+       << ",\n  \"b2tt_warmup_frames\": " << c.b2ttWarmupFrames << ",\n  \"b2tt_pass\": " << c.b2ttPass
+       << ",\n  \"b2tt_trigger_records\": " << c.b2ttRecords << ",\n  \"b2tt_predicted\": " << c.b2ttPredicted
+       << ",\n  \"b2tt_coincidences\": " << c.b2ttCoincidences << ",\n  \"b2tt_resets\": " << fB2tt.Resets();
+  if (fOptions.kind == FilterKind::kScMrpc || fOptions.kind == FilterKind::kScMrpcPairs || fOptions.kind == FilterKind::kB2ttSc)
     js << ",\n  \"sc_pair_window_ns\": " << fScMrpcConfig.scPairNs << ",\n  \"mrpc_pair_window_ns\": "
        << fScMrpcConfig.mrpcPairNs << ",\n  \"sc_mrpc_window_ns\": [" << fScMrpcConfig.coincidenceLoNs << ", "
        << fScMrpcConfig.coincidenceHiNs << "],\n  \"tdc_lsb_ns\": " << fScMrpcConfig.tdcLsbNs
        << ",\n  \"b2tt_data_type\": " << fScMrpcConfig.b2ttDataType << ",\n  \"sc_counters\": " << fScMrpc.ScCounters()
        << ",\n  \"mrpc_counters\": " << fScMrpc.MrpcCounters() << ",\n  \"sc_mrpc_channels\": " << fScMrpc.ChannelsUsed();
-  if (fOptions.kind == FilterKind::kScMrpcPairs)
+  if (fOptions.kind == FilterKind::kScMrpcPairs || fOptions.kind == FilterKind::kB2ttSc)
     js << ",\n  \"pruned_frames\": " << c.prunedFrames << ",\n  \"pruned_leading_kept\": " << c.pruned.leadingKept
        << ",\n  \"pruned_leading_dropped\": " << c.pruned.leadingDropped << ",\n  \"pruned_trailing_kept\": "
        << c.pruned.trailingKept << ",\n  \"pruned_trailing_dropped\": " << c.pruned.trailingDropped;

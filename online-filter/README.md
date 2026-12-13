@@ -129,7 +129,7 @@ is mixed in as for the other filters.
 
 ```bash
 build/online-filter/bin/e88-sc-filter --kind e16-sc --input run000123.dat --output run000123_e16-sc.dat \
-    --prescale 100 --param <e88param>/2026nov/index.txt --e16-sc-window=-2100,-1700
+    --prescale 100 --param <e88param>/2026nov/index.txt --e16-sc-window -2100,-1700
 ```
 
 - `--e16-sc-window LO,HI` gives the window [ns]; without it the filter takes `e16_sc LO HI` of the settings, and without both it
@@ -140,6 +140,39 @@ build/online-filter/bin/e88-sc-filter --kind e16-sc --input run000123.dat --outp
 - The marks have two more columns, `e16_accepts` and `e16_sc_coincidences` (accepts with an SC pair in the window); the reason is
   `e16-sc`, and the column `sc_counters` holds the SC pairs of the TF. The summary adds `e16_sc_window_ns`, `accept_plane`,
   `accept_channels`, `sc_counters`, `sc_channels`, `e16_sc_pass`, `e16_accepts` and `e16_sc_coincidences`. Output suffix `_e16-sc`.
+
+## B2TT-timed SC filter (`e88-sc-filter --kind b2tt-sc`)
+
+Keeps the time frames with an SC pair (SC-OR) in a gate around the time of an E16 physics trigger predicted from its B2TT record,
+and before that prediction is ready decides as `sc-mrpc-pairs` (SC and MRPC coincidence, unpaired SC and MRPC hits removed).
+
+Each B2TT trigger record (format v2, time valid, trigger type 0 by default) carries the E16 time stamp `ts` and the E88 time at
+which the record was made, `t`, 0 to about 10 us after the trigger. With the E88 ns per E16 tick (`--b2tt-slope`, the same for
+every run of a setup), `r = t - slope * ts` is the record delay plus a constant; its lower edge, the minimum over the last
+`--b2tt-records` records, is the delay of the earliest records. The base of a record is `slope * ts + minimum`, and the time frame
+passes when `t(SC pair) - base` is in `--b2tt-sc-gate LO,HI`. The prediction of a record uses the records before it only.
+
+- The calibration runs across spills: the E16 time stamp and the E88 frames are continuous, and a slope fixed to 1e-7 keeps the
+  lower edge within tens of ns from one spill to the next. It restarts after a gap between records longer than
+  `--b2tt-reset-gap-s` (default 60 s; 0: never) and, with `--b2tt-reset-per-spill`, at every spill. Until `--b2tt-records` records
+  have been seen since the start or a restart, the time frames are decided as `sc-mrpc-pairs` (marks reason `sc-mrpc`, pruned
+  output); after that by the gate (reason `b2tt-sc`, the time frame unchanged). The records of every time frame are read in both cases.
+- Several filter devices side by side (`--filter-workers N`) each see about 1/N of the records and calibrate on their own. The
+  lower edge needs a few hundred records per device; with 500 records and 10 devices the base is within -35..+110 ns of its
+  value for 99% of the triggers.
+- A trigger whose record is in the next time frame (record delay plus the distance of the gate, about 1% of the triggers) is not
+  seen. Records of other trigger types and records without a valid E88 time are not used.
+- Options: `--b2tt-slope X`, `--b2tt-records N`, `--b2tt-sc-gate LO,HI` (defaults `b2tt_slope`, `b2tt_records`, `b2tt_sc` of the
+  settings; without them the filter does not start), `--b2tt-reset-gap-s S`, `--b2tt-reset-per-spill`, `--b2tt-trigger-type T`, and
+  the `sc-mrpc` windows for the time frames before the calibration. The settings need `b2tt_data_type`.
+- The marks have the columns `b2tt_ready` (1: decided by the gate), `b2tt_records` and `b2tt_coincidences`. The summary adds the
+  calibration options, `b2tt_ready_frames`, `b2tt_warmup_frames`, `b2tt_pass`, `b2tt_trigger_records`, `b2tt_predicted`,
+  `b2tt_coincidences`, `b2tt_resets`, and the `sc-mrpc-pairs` fields of the warm-up. Output suffix `_b2tt-sc`.
+
+```bash
+build/online-filter/bin/e88-sc-filter --kind b2tt-sc --input run000123.dat --output run000123_b2tt-sc.dat --prescale 100 \
+    --param <e88param>/2026nov/index.txt --b2tt-slope 8.0003242 --b2tt-records 500 --b2tt-sc-gate -1250,-950
+```
 
 ## E16 accept-SC time distribution (`e88-e16-sc-scan`)
 
@@ -176,7 +209,7 @@ It reads the file only and handles about 700 time frames per second per process.
 
 ## In the DAQ chain (`e88-sc-filter-device`)
 
-The FairMQ device makes the same decision (`core/ScFilterRun`, `--kind sc` by default, `--kind sc-mrpc`, `--kind sc-mrpc-pairs`, `--kind e16-sc`, `--kind trigger` or `--kind prescale`; `--mrpc-window`, `--sc-mrpc-window`, `--e16-sc-window` and `--trigger-segments` as above) on time frames
+The FairMQ device makes the same decision (`core/ScFilterRun`, `--kind sc` by default, `--kind sc-mrpc`, `--kind sc-mrpc-pairs`, `--kind e16-sc`, `--kind b2tt-sc`, `--kind trigger` or `--kind prescale`; `--mrpc-window`, `--sc-mrpc-window`, `--e16-sc-window`, the `--b2tt-*` options and `--trigger-segments` as above; the device takes `--option=VALUE`) on time frames
 received from a channel and sends the kept time frames unchanged to its output channel. It is built when FairMQ is found:
 
 ```bash
@@ -192,13 +225,14 @@ it otherwise, so the filter never holds up the run file; compare `received` in t
 - The run number is the NestDAQ run number (property `run_number`, as for the FileSink); the parameters are read for it at every RUN.
 - The launcher gives the windows to every filter device of the session with `--filter-sc-pair-window NS` (`--window`),
   `--filter-mrpc-pair-window NS` (`--mrpc-window`), `--filter-sc-mrpc-window=LO,HI` (`--sc-mrpc-window`; the equal sign keeps a
-  negative LO from being read as an option) and `--filter-e16-sc-window=LO,HI` (`--e16-sc-window`); without them the device takes
-  `sc_pair_window`, `mrpc_pair_window`, `e88sw_mrpc` and `e16_sc` of the settings. The windows used are in the summary of every run and in the session report (`side_filter.windows`).
+  negative LO from being read as an option), `--filter-e16-sc-window=LO,HI` (`--e16-sc-window`), `--filter-b2tt-sc-gate=LO,HI`,
+  `--filter-b2tt-slope X` and `--filter-b2tt-records N` (`--b2tt-sc-gate`, `--b2tt-slope`, `--b2tt-records`); without them the device
+  takes `sc_pair_window`, `mrpc_pair_window`, `e88sw_mrpc`, `e16_sc`, `b2tt_sc`, `b2tt_slope` and `b2tt_records` of the settings. The windows used are in the summary of every run and in the session report (`side_filter.windows`).
 - Options: `--prescale N` (required), `--prescale-offset`, `--window`, `--tdc-lsb-ns`, `--sc-modules`, `--e88-param` (or
   `--e88-detector-def`, `--e88-channel-map`, `--e88-settings`), `--marks-dir` (required).
 - At every STOP it writes `<marks-dir>/runXXXXXX_sc.marks.tsv` (`_ps` for the plain prescale) and `runXXXXXX_sc.summary.json` (as the file version, plus `send_failed`).
   If the parameters cannot be read for the run, it logs the error, sends nothing and writes the error in the summary.
-- `--run-settings FILE` is read at every RUN (`core/RunSettings`): lines `kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|trigger|prescale|off` and `prescale N` replace the start
+- `--run-settings FILE` is read at every RUN (`core/RunSettings`): lines `kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|trigger|prescale|off` and `prescale N` replace the start
   options for that run, so the filter can be changed between runs without restarting the session. `off` keeps nothing in the run.
   A file that cannot be read is an error of that run (nothing is sent). The summary records the kind and N used (`"filter": "off"` for off).
   `--suffix S` keeps the names `runXXXXXX_S.*` for every run whatever the kind (the side-output FileSink is started with one suffix);

@@ -25,7 +25,7 @@ add_library(e88filter_format STATIC
 target_include_directories(e88filter_format PUBLIC ${E88_ONLINE_ANALYZER_DIR}/core ${E88_ONLINE_ANALYZER_DIR}/experiments)
 target_include_directories(e88filter_format SYSTEM PUBLIC ${NESTDAQ_USER_IMPL_DIR})
 
-add_library(e88filter_core STATIC core/ScPairFilter.cc core/ScMrpcFilter.cc core/E16ScFilter.cc core/TriggerFilter.cc core/Params.cc core/ScFilterRun.cc core/RunSettings.cc)
+add_library(e88filter_core STATIC core/ScPairFilter.cc core/ScMrpcFilter.cc core/E16ScFilter.cc core/B2ttScFilter.cc core/TriggerFilter.cc core/Params.cc core/ScFilterRun.cc core/RunSettings.cc)
 target_include_directories(e88filter_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 target_link_libraries(e88filter_core PUBLIC e88filter_format)
 target_compile_options(e88filter_core PRIVATE ${WARN})
@@ -115,3 +115,8 @@ target_include_directories(test_e16sc_filter PRIVATE ${E88_ONLINE_ANALYZER_DIR}/
 target_link_libraries(test_e16sc_filter PRIVATE e88filter_core)
 target_compile_options(test_e16sc_filter PRIVATE ${WARN})
 add_test(NAME test_e16sc_filter COMMAND test_e16sc_filter WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+add_executable(test_b2ttsc_filter test/test_b2ttsc_filter.cc)
+target_include_directories(test_b2ttsc_filter PRIVATE ${E88_ONLINE_ANALYZER_DIR}/test)
+target_link_libraries(test_b2ttsc_filter PRIVATE e88filter_core)
+target_compile_options(test_b2ttsc_filter PRIVATE ${WARN})
+add_test(NAME test_b2ttsc_filter COMMAND test_b2ttsc_filter WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

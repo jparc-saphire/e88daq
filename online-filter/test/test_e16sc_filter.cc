@@ -70,6 +70,24 @@ std::vector<Edge> Cat(std::vector<Edge> a, const std::vector<Edge>& b) {
   return a;
 }
 
+// Column `name` of a marks line, by the header line.
+std::string Column(const std::string& header, const std::string& line, const std::string& name) {
+  auto split = [](const std::string& s) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : s) {
+      if (c == '\t') { out.push_back(cur); cur.clear(); } else { cur += c; }
+    }
+    out.push_back(cur);
+    return out;
+  };
+  auto h = split(header.substr(header.rfind('#') == 0 ? 2 : 0));
+  auto v = split(line);
+  for (std::size_t i = 0; i < h.size() && i < v.size(); ++i)
+    if (h[i] == name) return v[i];
+  return "?";
+}
+
 }  // namespace
 
 int main() {
@@ -202,11 +220,12 @@ int main() {
     std::string line;
     std::getline(marks, line);
     CHECK(line.find("e16_sc_coincidences") != std::string::npos);
+    const std::string header = line;
     int esLines = 0;
     while (std::getline(marks, line))
       if (line.find("\te16-sc") != std::string::npos) {
         ++esLines;
-        CHECK(line.size() > 4 && line.substr(line.size() - 4) == "\t1\t1");  // one accept, one coincidence
+        CHECK(Column(header, line, "e16_accepts") == "1" && Column(header, line, "e16_sc_coincidences") == "1");
       }
     CHECK_EQ(esLines, 9);
     std::remove("es.marks.tsv");

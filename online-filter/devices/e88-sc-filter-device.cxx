@@ -45,6 +45,12 @@ struct OptionKey {
   static constexpr const char* MrpcWindow = "mrpc-window";
   static constexpr const char* ScMrpcWindow = "sc-mrpc-window";
   static constexpr const char* E16ScWindow = "e16-sc-window";
+  static constexpr const char* B2ttSlope = "b2tt-slope";
+  static constexpr const char* B2ttRecords = "b2tt-records";
+  static constexpr const char* B2ttScGate = "b2tt-sc-gate";
+  static constexpr const char* B2ttResetGap = "b2tt-reset-gap-s";
+  static constexpr const char* B2ttResetPerSpill = "b2tt-reset-per-spill";
+  static constexpr const char* B2ttTriggerType = "b2tt-trigger-type";
   static constexpr const char* Param = "e88-param";
   static constexpr const char* DetectorDef = "e88-detector-def";
   static constexpr const char* ChannelMap = "e88-channel-map";
@@ -69,7 +75,7 @@ class ScFilterDevice : public fair::mq::Device {
     if (fMarksDir.empty()) throw std::runtime_error("--marks-dir is required");
     fOptions = e88filter::ScFilterOptions{};
     if (!e88filter::ParseKind(fConfig->GetProperty<std::string>(OptionKey::Kind), fOptions.kind))
-      throw std::runtime_error("--kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, trigger or prescale");
+      throw std::runtime_error("--kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, trigger or prescale");
     fOptions.prescale = std::stoull(fConfig->GetProperty<std::string>(OptionKey::Prescale));
     fOptions.prescaleOffset = std::stoull(fConfig->GetProperty<std::string>(OptionKey::PrescaleOffset));
     if (fOptions.prescale == 0) throw std::runtime_error("--prescale N (N >= 1) is required: an unbiased prescale is always mixed in");
@@ -99,6 +105,21 @@ class ScFilterDevice : public fair::mq::Device {
         fOptions.haveE16ScWindow = true;
       }
     }
+    fOptions.b2ttSlope = std::stod(fConfig->GetProperty<std::string>(OptionKey::B2ttSlope));
+    fOptions.b2ttRecords = std::stoi(fConfig->GetProperty<std::string>(OptionKey::B2ttRecords));
+    {
+      const std::string v = fConfig->GetProperty<std::string>(OptionKey::B2ttScGate);
+      if (!v.empty()) {
+        const auto comma = v.find(',');
+        if (comma == std::string::npos) throw std::runtime_error("--b2tt-sc-gate needs LO,HI");
+        fOptions.b2ttGateLoNs = std::stod(v.substr(0, comma));
+        fOptions.b2ttGateHiNs = std::stod(v.substr(comma + 1));
+        fOptions.haveB2ttGate = true;
+      }
+    }
+    fOptions.b2ttResetGapS = std::stod(fConfig->GetProperty<std::string>(OptionKey::B2ttResetGap));
+    fOptions.b2ttResetPerSpill = fConfig->GetProperty<bool>(OptionKey::B2ttResetPerSpill);
+    fOptions.b2ttTriggerType = std::stoi(fConfig->GetProperty<std::string>(OptionKey::B2ttTriggerType));
     std::stringstream ts(fConfig->GetProperty<std::string>(OptionKey::TriggerSegments));
     for (std::string m; std::getline(ts, m, ',');)
       if (!m.empty()) fOptions.triggerSegments.push_back(std::stoi(m));
@@ -250,6 +271,12 @@ void addCustomOptions(bpo::options_description& options) {
      "sc-mrpc: t(MRPC pair) - t(SC pair) in [LO,HI] ns (default: e88sw_mrpc of the settings)")
     (OptionKey::E16ScWindow, bpo::value<std::string>()->default_value(""),
      "e16-sc: t(SC pair) - t(E16 trigger accept) in [LO,HI] ns (default: e16_sc of the settings)")
+    (OptionKey::B2ttSlope, bpo::value<std::string>()->default_value("-1"), "b2tt-sc: E88 ns per E16 tick (default: b2tt_slope of the settings)")
+    (OptionKey::B2ttRecords, bpo::value<std::string>()->default_value("-1"), "b2tt-sc: records of the sliding lower edge (default: b2tt_records of the settings)")
+    (OptionKey::B2ttScGate, bpo::value<std::string>()->default_value(""), "b2tt-sc: t(SC pair) - predicted base in [LO,HI] ns (default: b2tt_sc of the settings)")
+    (OptionKey::B2ttResetGap, bpo::value<std::string>()->default_value("60"), "b2tt-sc: restart the calibration after a gap between records longer than this [s]; 0: never")
+    (OptionKey::B2ttResetPerSpill, bpo::value<bool>()->default_value(false)->implicit_value(true), "b2tt-sc: restart the calibration at every spill")
+    (OptionKey::B2ttTriggerType, bpo::value<std::string>()->default_value("0"), "b2tt-sc: trigger type of the physics triggers")
     (OptionKey::TriggerSegments, bpo::value<std::string>()->default_value(""),
      "Comma-separated segments of the TRIG plane for --kind trigger (default: every mapped segment)")
     (OptionKey::Param, bpo::value<std::string>()->default_value(""), "E88 parameter index (param_index v1)")
@@ -259,7 +286,7 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::AllowUnassigned, bpo::value<bool>()->default_value(false)->implicit_value(true),
      "Skip E88 channel-map rows with '-' in fem_ip and ch instead of failing")
     (OptionKey::RunSettingsFile, bpo::value<std::string>()->default_value(""),
-     "File read at every RUN with 'kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|trigger|prescale|off' and 'prescale N' lines (empty: the start options for every run)")
+     "File read at every RUN with 'kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|trigger|prescale|off' and 'prescale N' lines (empty: the start options for every run)")
     (OptionKey::Suffix, bpo::value<std::string>()->default_value(""),
      "Suffix of run<NNNNNN>_<suffix>.marks.tsv and .summary.json (default: sc or ps from --kind)");
 }
