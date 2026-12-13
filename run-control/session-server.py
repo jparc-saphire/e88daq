@@ -14,6 +14,8 @@ Configuration (a bash file, see config/session.env.example):
   SESSION_WEBCTL    host:port where the session's daq-webctl listens
   SESSION_PREPARE_COMMAND  (optional) command run through bash by the Prepare boards button; {out} is substituted.
                     Usually daqctl.py prepare, which initializes only the boards that are not READY
+  SESSION_RECONFIG_COMMAND (optional) command run through bash by the Reconfigure all AMANEQ boards button; {out} is
+                    substituted. Usually daqctl.py reconfig, which reloads every AMANEQ FPGA from flash and then prepares
 
 For the controller page of the running session (nestdaq/webctl/daq-webctl.html, served under the same proxy):
   GET  recording.json         whether the session writes run files, and the run file the FileSink writes now (name, bytes,
@@ -53,6 +55,8 @@ from e16_status import e16_snapshot  # noqa: E402
 import run_settings  # noqa: E402
 
 COMMENT_KEY = 'run_info:run_comment'
+BOARD_JOBS = {'prepare': 'SESSION_PREPARE_COMMAND', 'reconfig': 'SESSION_RECONFIG_COMMAND'}
+JOB_TEXT = {'prepare': 'preparing the boards', 'reconfig': 'reconfiguring the AMANEQ boards'}
 COMMENT_HISTORY_LIMIT = 500
 COMMENT_BYTES = 255  # the FileSink keeps 255 bytes (header and trailer field of 256 bytes)
 FILESINK_OPENED = re.compile(r'new file opened : (\S+)')
@@ -154,7 +158,7 @@ def clean_comment(text):
         raise ValueError(f'the comment is longer than {COMMENT_BYTES} bytes ({len(text.encode())})')
     return text
 BUSY = re.compile(r'(daqctl\.py|run-timeframe-chain\.py|run-board-chain\.sh|run-separate-stf\.py|AmQStrTdcSampler|'
-                  r'/write_register|/set_hbfstate|/initialize|daq-webctl)(\s|$)')
+                  r'/write_register|/set_hbfstate|/initialize|/reconfig_fpga|/reconfig_mzn|daq-webctl)(\s|$)')
 
 
 def load_config(path):
@@ -271,6 +275,7 @@ class Sessions:
         self.proc = None
         self.current = self.base / 'current.json'
         self.prepare_file = self.base / 'prepare.json'
+        self.job_files = {'prepare': self.prepare_file, 'reconfig': self.base / 'reconfig.json'}
         self.recording_lock = threading.Lock()
         self.recording_log = None     # FileSinkProgress of the running session's FileSink log
 
@@ -290,16 +295,23 @@ class Sessions:
         info['controller_up'] = alive and listening(self.env['SESSION_WEBCTL'])
         return info
 
-    def prepare_command(self):
-        return self.env.get('SESSION_PREPARE_COMMAND', '')
+    def job_command(self, kind):
+        return self.env.get(BOARD_JOBS[kind], '')
 
-    def prepare_state(self):
-        """The last Prepare boards run: running, result, and the boards that are not READY."""
-        info = json.loads(self.prepare_file.read_text()) if self.prepare_file.exists() else {}
+    def prepare_command(self):
+        return self.job_command('prepare')
+
+    def reconfig_command(self):
+        return self.job_command('reconfig')
+
+    def job_state(self, kind):
+        """The last run of a board job (prepare or reconfig): running, result, and the boards that are not READY."""
+        path = self.job_files[kind]
+        info = json.loads(path.read_text()) if path.exists() else {}
         alive = bool(info.get('pid')) and info.get('ended') is None and Path(f"/proc/{info['pid']}").exists()
         if info and not alive and info.get('ended') is None:
             info['ended'] = time.time()
-            self.prepare_file.write_text(json.dumps(info))
+            path.write_text(json.dumps(info))
         if info.get('ended') is not None and 'report' not in info:
             report = Path(info['out']) / 'report.json'
             if report.exists():
@@ -308,34 +320,53 @@ class Sessions:
                 info['report'] = {'result': r.get('result'), 'error': r.get('error'),
                                   'not_ready': [name for name, b in boards.items() if not b.get('ready')],
                                   'boards': len(boards)}
-                self.prepare_file.write_text(json.dumps(info))
+                if kind == 'reconfig':
+                    info['report']['requests'] = len((r.get('reconfig') or {}).get('requests') or [])
+                path.write_text(json.dumps(info))
         info['running'] = alive
         return info
 
-    def prepare(self):
+    def prepare_state(self):
+        return self.job_state('prepare')
+
+    def reconfig_state(self):
+        return self.job_state('reconfig')
+
+    def job_running(self):
+        """The board job that is running now, or None."""
+        return next((kind for kind in BOARD_JOBS if self.job_state(kind).get('running')), None)
+
+    def run_job(self, kind):
         with self.lock:
-            if not self.prepare_command():
-                raise ValueError('SESSION_PREPARE_COMMAND is not set')
+            if not self.job_command(kind):
+                raise ValueError(f'{BOARD_JOBS[kind]} is not set')
             if self.state().get('running'):
                 raise ValueError('a session is running; end it first')
-            if self.prepare_state().get('running'):
-                raise ValueError('the boards are already being prepared')
+            running = self.job_running()
+            if running:
+                raise ValueError(f'the boards are busy ({JOB_TEXT[running]}); wait until it finishes')
             busy = busy_processes()
             if busy:
                 raise ValueError('other DAQ or board processes are running: ' + '; '.join(busy))
-            out = self.base / time.strftime('%Y%m%d-%H%M%S-prepare')
-            command = self.prepare_command().replace('{out}', shlex.quote(str(out)))
+            out = self.base / time.strftime(f'%Y%m%d-%H%M%S-{kind}')
+            command = self.job_command(kind).replace('{out}', shlex.quote(str(out)))
             log = open(self.base / f'{out.name}.log', 'w')
             proc = subprocess.Popen(['bash', '-c', command], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                     start_new_session=True, env={**os.environ, **self.env})
             info = {'pid': proc.pid, 'out': str(out), 'log': log.name, 'command': command, 'started': time.time(),
                     'ended': None}
-            self.prepare_file.write_text(json.dumps(info))
-            threading.Thread(target=self._watch, args=(proc, log, self.prepare_file), daemon=True).start()
+            self.job_files[kind].write_text(json.dumps(info))
+            threading.Thread(target=self._watch, args=(proc, log, self.job_files[kind]), daemon=True).start()
             with open(self.base / 'sessions.jsonl', 'a') as f:
-                f.write(json.dumps({'action': 'prepare', 'out': str(out), 'started': info['started'],
+                f.write(json.dumps({'action': kind, 'out': str(out), 'started': info['started'],
                                     'command': command}) + '\n')
         return proc
+
+    def prepare(self):
+        return self.run_job('prepare')
+
+    def reconfig(self):
+        return self.run_job('reconfig')
 
     def used_run_numbers(self):
         """Run numbers that were actually run, whether or not a data file was written.
@@ -375,9 +406,10 @@ class Sessions:
     def page_state(self):
         """What the session page polls: a signature that changes when the page itself must be redrawn (a session or
         a prepare starts, becomes ready, or ends), and the run number to propose now."""
-        s, p = self.state(), self.prepare_state()
+        s, p, r = self.state(), self.prepare_state(), self.reconfig_state()
         signature = json.dumps([bool(s.get('running')), bool(s.get('controller_up')), s.get('pid'), s.get('ended'),
-                                bool(p.get('running')), p.get('pid'), p.get('ended')])
+                                bool(p.get('running')), p.get('pid'), p.get('ended'),
+                                bool(r.get('running')), r.get('pid'), r.get('ended')])
         return {'signature': signature, 'next_run_number': self.next_run_number()}
 
     def previous_filter_settings(self):
@@ -399,8 +431,9 @@ class Sessions:
                                  f'{self.next_run_number()}); check the run number and start again')
             if self.state().get('running'):
                 raise ValueError('a session is already running')
-            if self.prepare_state().get('running'):
-                raise ValueError('the boards are being prepared; wait until it finishes')
+            running = self.job_running()
+            if running:
+                raise ValueError(f'the boards are busy ({JOB_TEXT[running]}); wait until it finishes')
             if not 0 < run_number <= 999999:
                 raise ValueError('run number must be 1..999999')
             if (self.data / f'run{run_number:06d}.dat').exists():
@@ -610,6 +643,12 @@ def render_page(sessions, message=''):
             refresh = '<meta http-equiv="refresh" content="2">'
             parts.append('<div class="box">Preparing the boards (initializing the HR-TDC boards that are not READY)…</div>')
             return PAGE.format(refresh=refresh, body='\n'.join(parts))
+        rc = sessions.reconfig_state()
+        if rc.get('running'):
+            refresh = '<meta http-equiv="refresh" content="2">'
+            parts.append('<div class="box">Reconfiguring the AMANEQ boards (root first, then the other boards, then '
+                         'preparing the HR-TDC boards); this takes a few minutes…</div>')
+            return PAGE.format(refresh=refresh, body='\n'.join(parts))
         if sessions.prepare_command():
             done = ''
             if p.get('report'):
@@ -626,6 +665,8 @@ def render_page(sessions, message=''):
 <button type="submit">Prepare boards</button>
 <span class="muted">Initializes the HR-TDC boards that are not READY (needed after a power cycle or when a session
 says "prepare required"). Boards that are READY are not touched.</span>{done}</form>''')
+        if sessions.reconfig_command():
+            parts.append(render_reconfig(sessions.reconfig_state(), esc))
         proposed = sessions.next_run_number()
         previous = sessions.previous_filter_settings()
         if previous:
@@ -642,6 +683,31 @@ says "prepare required"). Boards that are READY are not touched.</span>{done}</f
 {settings_note}
 <button type="submit">Start session</button></form>''')
     return PAGE.format(refresh=refresh, body='\n'.join(parts))
+
+
+RECONFIG_CONFIRM = ('Reconfigure every AMANEQ board? The root is reloaded first, so every link drops for a moment; '
+                    'then the other boards are reloaded and the HR-TDC boards prepared. This takes a few minutes.')
+
+
+def render_reconfig(r, esc):
+    """The Reconfigure all AMANEQ boards form and the result of the last reconfiguration."""
+    done = ''
+    if r.get('report'):
+        rep = r['report']
+        cls = 'ok' if rep.get('result') == 'READY' else 'bad'
+        when = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r.get('started', 0)))
+        done = (f'<br>Last reconfiguration ({esc(when)}): <span class="{cls}">{esc(str(rep.get("result")))}</span>'
+                f'{"<br>" + esc(str(rep.get("error"))) if rep.get("error") else ""}'
+                f'{"<br>Not READY: " + esc(", ".join(rep["not_ready"])) if rep.get("not_ready") else ""}'
+                f'<br><span class="muted">{esc(r.get("out", ""))}</span>')
+    elif r.get('ended'):
+        done = f'<br><span class="bad">The last reconfiguration ended without a report; see {esc(r.get("log", ""))}.</span>'
+    return f'''<form class="box" method="post" action="reconfig" onsubmit="return confirm({esc(json.dumps(RECONFIG_CONFIRM))})">
+<button type="submit">Reconfigure all AMANEQ boards</button>
+<span class="muted">Reloads the firmware of every AMANEQ board from flash: the root first (every link drops for a moment),
+then the Receiver, the other boards and the HR-TDC boards (both mezzanines, then the base), and prepares the HR-TDC
+boards. Use it when the data of an HR-TDC mezzanine is shifted by whole heartbeat frames. A board that reports a bus
+error needs a power cycle.</span>{done}</form>'''
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -668,6 +734,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, json.dumps(self.sessions.page_state()), 'application/json')
         elif path == '/prepare.json':
             self.send(200, json.dumps(self.sessions.prepare_state()), 'application/json')
+        elif path == '/reconfig.json':
+            self.send(200, json.dumps(self.sessions.reconfig_state()), 'application/json')
         elif path == '/recording.json':
             self.send(200, json.dumps(self.sessions.recording()), 'application/json')
         elif path == '/run-settings.json':
@@ -681,7 +749,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ('/start', '/prepare', '/run-settings', '/run-comment', '/auto-sync'):
+        if path not in ('/start', '/prepare', '/reconfig', '/run-settings', '/run-comment', '/auto-sync'):
             return self.send(404, 'not found', 'text/plain')
         # Only accept requests from these pages (same host), not from other sites.
         origin = self.headers.get('Origin') or self.headers.get('Referer') or ''
@@ -690,11 +758,12 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/run-settings', '/run-comment', '/auto-sync'):
                 return self.send(403, json.dumps({'error': 'the request did not come from this page'}), 'application/json')
             return self.send(403, render(self.sessions, 'Refused: the request did not come from this page.'))
-        if path == '/prepare':
+        if path in ('/prepare', '/reconfig'):
             try:
-                self.sessions.prepare()
+                self.sessions.run_job(path[1:])
             except (ValueError, OSError) as exc:
-                return self.send(409, render(self.sessions, f'Not prepared: {exc}'))
+                what = 'Not prepared' if path == '/prepare' else 'Not reconfigured'
+                return self.send(409, render(self.sessions, f'{what}: {exc}'))
             return self.send(303, '', headers=[('Location', './')])
         length = int(self.headers.get('Content-Length') or 0)
         form = urllib.parse.parse_qs(self.rfile.read(min(length, 4096)).decode(), keep_blank_values=True)
