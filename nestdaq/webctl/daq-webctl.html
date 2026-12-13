@@ -879,7 +879,16 @@
         }
 
         function FollowE16(client, sample) {
-            if (sample.error) throw Error(sample.error);
+            const now = Date.now();
+            if (sample.error) {
+                // A stale snapshot grants no permission to act. Retry within the same lease.
+                if (sample.error === 'Missing, stale or invalid E16 status' &&
+                    client.last && now - client.validAt < 3000) {
+                    syncNote.textContent = 'Waiting for valid E16 status (no commands)';
+                    return;
+                }
+                throw Error(sample.error);
+            }
             if (!["RUNNING", "STOPPED"].includes(sample.state) || !Number.isSafeInteger(sample.run) ||
                 sample.run < 0 || typeof sample.fresh !== "boolean") throw Error("Invalid E16 status");
             if (!socket || socket.readyState !== WebSocket.OPEN || socketClosed ||
@@ -889,38 +898,55 @@
                 throw Error('Select all devices and enable auto increment');
             const mode = UpdateTransitionButtons();
             const running = sample.state === 'RUNNING';
-            const target = running ? 'STOP' : 'RUN';
             syncNote.textContent = 'E16 run ' + sample.run + ' ' + sample.state;
             if (!client.last) {
                 if (running || !mode.allowed.includes('RUN'))
                     throw Error('Arm with E16 STOPPED and E88 READY');
-            } else {
-                if (sample.fresh) throw Error('Polling interrupted');
-                if (running && client.last.state === sample.state &&
-                    (sample.run !== client.last.run || sample.start !== client.last.start))
-                    throw Error('Missed E16 run boundary');
-                if (running && client.last.state !== sample.state && sample.start != null &&
-                    (sample.start === client.last.start || sample.run === client.last.run))
-                    throw Error('Unconfirmed E16 run boundary');
-                if (client.pending) {
-                    if (mode.allowed.includes(client.pending)) client.pending = null;
-                    else if (Date.now() > client.deadline) throw Error('Check E88 transition');
-                    else {
-                        if (sample.state !== client.last.state || sample.run !== client.last.run)
-                            throw Error('E16 changed during transition');
-                        syncNote.textContent += ' / waiting for E88';
-                        return;
-                    }
-                }
-                if (client.last.state !== sample.state) {
-                    const cmd = running ? 'RUN' : 'STOP';
-                    if (!mode.allowed.includes(cmd)) throw Error('Unexpected E88 state');
-                    client.pending = target;
-                    client.deadline = Date.now() + 90000;
-                    PressTransition(document.querySelector('button[data-command="' + cmd + '"]'), true);
-                } else if (!mode.allowed.includes(target)) throw Error('E88 state changed independently');
+                client.last = sample;
+                client.validAt = now;
+                return;
             }
-            client.last = sample;
+            if (sample.fresh) throw Error('Polling interrupted');
+            client.validAt = now;
+
+            // Keep the identity of the run we actually started through STOP and READY.
+            // A short STOP must survive a slow E88 RUN transition.
+            const previous = client.last;
+            if (sample.run < previous.run) throw Error('E16 run number went backwards');
+            const newNumber = sample.run > previous.run;
+            const newStart = sample.start !== previous.start;
+            const rollover = newNumber && (sample.start == null || newStart);
+            if (client.active && (!running || rollover)) client.needStop = true;
+            if (client.pending) {
+                if (now > client.deadline) throw Error('Check E88 transition');
+                if (!mode.allowed.includes(client.pending)) {
+                    syncNote.textContent += ' / waiting for E88';
+                    return;
+                }
+                client.pending = null;
+            }
+            const cmd = client.active ? 'STOP' : 'RUN';
+            if (!mode.allowed.includes(cmd)) throw Error('E88 state changed independently');
+            if (client.active) {
+                if (!client.needStop) {
+                    if (newNumber || newStart) syncNote.textContent += ' / waiting for E16 run boundary';
+                    return;
+                }
+                client.needStop = false;
+                client.active = false;
+            } else {
+                if (!running) return;
+                // Redis run number and start time may arrive in separate polls.
+                if (sample.start != null && !rollover) {
+                    syncNote.textContent += ' / waiting for E16 run boundary';
+                    return;
+                }
+                client.last = sample;
+                client.active = true;
+            }
+            client.pending = client.active ? 'STOP' : 'RUN';
+            client.deadline = now + 90000;
+            PressTransition(document.querySelector('button[data-command="' + cmd + '"]'), true);
         }
 
         async function PollSync(client) {

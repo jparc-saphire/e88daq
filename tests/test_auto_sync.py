@@ -42,23 +42,50 @@ function reject(fn) {
     try { fn(); } catch (e) { return; }
     throw Error('expected rejection');
 }
+function check(expected) {
+    if (sent.join() !== expected) throw Error('unexpected commands: ' + sent);
+}
+function running(run, start) { FollowE16(client, {state:'RUNNING', run, start, fresh:false}); }
+const stale = {error:'Missing, stale or invalid E16 status'};
 reject(() => poll('RUNNING'));
+reject(() => FollowE16(client, stale));
 poll('STOPPED');
-reject(() => FollowE16(client, {state:'RUNNING', run:3, start:'new', fresh:false}));
-FollowE16(client, {state:'RUNNING', run:4, start:'new', fresh:false});
-reject(() => FollowE16(client, {state:'RUNNING', run:4, start:'other', fresh:false}));
-client.last = {state:'RUNNING', run:3};
-poll('RUNNING');
-poll('RUNNING');
+running(3, 'new');
+check('');
+running(4, 'new');
+allowed = [];
+poll('STOPPED', 4);
+running(5, 'next');
+check('RUN');
 allowed = ['STOP'];
-poll('RUNNING');
-reject(() => poll('RUNNING', 4));
-reject(() => poll('UNKNOWN'));
-poll('STOPPED');
-poll('STOPPED');
+running(5, 'next');
+running(5, 'next');
+check('RUN,STOP');
 allowed = ['RUN'];
-poll('STOPPED');
-if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
+running(5, 'next');
+allowed = ['STOP'];
+running(5, 'next');
+FollowE16(client, stale);
+running(6, 'next');
+check('RUN,STOP,RUN');
+running(6, 'third');
+running(6, 'third');
+check('RUN,STOP,RUN,STOP');
+allowed = ['RUN'];
+running(6, 'third');
+allowed = ['STOP'];
+FollowE16(client, stale);
+poll('STOPPED', 6);
+poll('STOPPED', 6);
+allowed = ['RUN'];
+poll('STOPPED', 6);
+check('RUN,STOP,RUN,STOP,RUN,STOP');
+reject(() => running(5, 'old'));
+reject(() => poll('UNKNOWN'));
+reject(() => FollowE16(client, {state:'STOPPED', run:6, fresh:true}));
+client.validAt -= 3000;
+reject(() => FollowE16(client, stale));
+check('RUN,STOP,RUN,STOP,RUN,STOP');
 """], check=True)
 
     def test_redis_sources(self):
