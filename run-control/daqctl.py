@@ -106,23 +106,42 @@ def wait_for(check, seconds, interval=2):
         time.sleep(interval)
 
 
-def reconfigure(boards, reader, reconfig_fpga, reconfig_mzn, events, wait=60, mzn_gap=5):
+def reconfigure(boards, reader, reconfig_fpga, reconfig_mzn, events, wait=60, mzn_gap=5, log=None, skip_mzn=()):
     """Reload every AMANEQ FPGA from flash: the root first, then (after its links are back) every other board, and for the
     HR-TDC boards both mezzanines (one at a time, with a pause in between) before the base. Reads only identity and link
     registers, never a mezzanine (a mezzanine that is still loading does not answer the bus bridge, and the bus controller
-    of the board then stops). The caller holds the board-access lock, so the scaler monitor does not read meanwhile."""
-    log = {'started': time.time(), 'requests': []}
+    of the board then stops). The caller holds the board-access lock, so the scaler monitor does not read meanwhile.
+
+    log (a dict) is filled as the work goes on, so that it is kept when an exception stops it. A board whose bus controller
+    answers a request with a bus error is left out from then on (no more requests, not waited for) and listed in
+    log['stuck']; the other boards go on. A stuck root stops everything. The mezzanines of the boards in skip_mzn are not
+    reloaded (their base still is). Returns the names of the stuck boards."""
+    log = {} if log is None else log
+    log.update(started=time.time(), requests=[], stuck=[], skipped_mezzanines=sorted(skip_mzn))
     root_name, root = next((n, b) for n, b in boards.items() if b['role'] == 'root')
 
     def request(name, fpga, command):
-        reconfig_write(command, events)
-        log['requests'].append({'board': name, 'fpga': fpga, 'time': time.time()})
+        if name in log['stuck']:
+            return
+        entry = {'board': name, 'fpga': fpga, 'time': time.time()}
+        log['requests'].append(entry)
+        try:
+            reconfig_write(command, events)
+        except RuntimeError as exc:
+            if 'bus error' not in str(exc) or name == root_name:
+                raise
+            entry['error'] = str(exc)
+            log['stuck'].append(name)
+            print(f'#W: {name}: {exc}; left out', file=sys.stderr)
+
+    def live():
+        return [b for n, b in boards.items() if n not in log['stuck']]
 
     def identity_back(board):
         return read(reader, board['endpoint'], board['identity_address'], 4, events) == board['identity_value']
 
     def all_linked():
-        return all(inspect(board, reader, events)['linked'] for board in boards.values())
+        return all(inspect(board, reader, events)['linked'] for board in live())
 
     def step(key, check, what):
         log[key] = wait_for(check, wait)
@@ -137,14 +156,17 @@ def reconfigure(boards, reader, reconfig_fpga, reconfig_mzn, events, wait=60, mz
     for name, board in others:
         request(name, 'base', [reconfig_fpga, board['endpoint']])
     for name, board in hrtdc:
-        for slot in ('up', 'low'):
-            request(name, slot, [reconfig_mzn, board['endpoint'], slot])
-            time.sleep(mzn_gap)
+        if name not in skip_mzn:
+            for slot in ('up', 'low'):
+                request(name, slot, [reconfig_mzn, board['endpoint'], slot])
+                if name not in log['stuck']:
+                    time.sleep(mzn_gap)
         request(name, 'base', [reconfig_fpga, board['endpoint']])
-    step('boards_back_seconds', lambda: all(identity_back(b) for _, b in others + hrtdc), 'firmware identity of the boards')
+    step('boards_back_seconds', lambda: all(identity_back(b) for n, b in others + hrtdc if n not in log['stuck']),
+         'firmware identity of the boards')
     step('links_back_seconds', all_linked, 'board links')
     log['ended'] = time.time()
-    return log
+    return list(log['stuck'])
 
 
 def capture_with_receiver_output(reader, writer, receiver_ip, root_ip, command, events):
@@ -214,6 +236,7 @@ def main(argv=None):
     ap.add_argument('--reconfig-mzn', metavar='TOOL', help='reconfig: amaneq-soft reconfig_mzn (reloads an HR-TDC mezzanine FPGA from flash)')
     ap.add_argument('--reconfig-wait', type=float, default=60, metavar='S', help='reconfig: longest wait for identities and links to come back (default 60 s)')
     ap.add_argument('--mzn-gap', type=float, default=5, metavar='S', help='reconfig: pause after each mezzanine request (default 5 s)')
+    ap.add_argument('--skip-mzn-reconfig', action='append', default=[], metavar='BOARD', help='reconfig: do not reload the mezzanines of this HR-TDC board (its base is still reloaded); repeat for more boards')
     ap.add_argument('--writer', help='pinned hul-common-lib write_register; required for run')
     ap.add_argument('--set-hbfstate')
     ap.add_argument('--out', required=True, help='new evidence directory; never reused')
@@ -269,8 +292,11 @@ def main(argv=None):
             raise ValueError('--initialize is required for ' + args.action)
         if args.action == 'reconfig' and not (args.reconfig_fpga and args.reconfig_mzn):
             raise ValueError('--reconfig-fpga and --reconfig-mzn are required for reconfig')
-        if (args.reconfig_fpga or args.reconfig_mzn) and args.action != 'reconfig':
-            raise ValueError('--reconfig-fpga and --reconfig-mzn apply to reconfig only')
+        if (args.reconfig_fpga or args.reconfig_mzn or args.skip_mzn_reconfig) and args.action != 'reconfig':
+            raise ValueError('--reconfig-fpga, --reconfig-mzn and --skip-mzn-reconfig apply to reconfig only')
+        unknown = [n for n in args.skip_mzn_reconfig if boards.get(n, {}).get('role') != 'hrtdc']
+        if unknown:
+            raise ValueError('--skip-mzn-reconfig names no HR-TDC board of the setup: ' + ', '.join(unknown))
         if args.action == 'run' and not args.writer:
             raise ValueError('--writer is required for Receiver output control during run')
         if args.action == 'run' and not args.set_hbfstate:
@@ -331,8 +357,11 @@ def main(argv=None):
             root = next(b for b in boards.values() if b['role'] == 'root')
             if read(args.reader, root['endpoint'], 0x00b00000, 1, events) != 0:
                 raise RuntimeError('Root HBF must be off before a reconfiguration')
-            result['reconfig'] = reconfigure(boards, args.reader, args.reconfig_fpga, args.reconfig_mzn, events,
-                                             args.reconfig_wait, args.mzn_gap)
+            result['reconfig'] = {}
+            stuck = reconfigure(boards, args.reader, args.reconfig_fpga, args.reconfig_mzn, events, args.reconfig_wait,
+                                args.mzn_gap, result['reconfig'], args.skip_mzn_reconfig)
+            # The other boards are checked and prepared as usual; the stuck ones fail the action at the end.
+            boards = {name: board for name, board in boards.items() if name not in stuck}
         for name, board in boards.items():
             result['boards'][name] = inspect(board, args.reader, events)
         root = next(b for b in boards.values() if b['role'] == 'root')
@@ -374,6 +403,9 @@ def main(argv=None):
                 result['boards'][name] = inspect(board, args.reader, events)
         if not all(row['ready'] for row in result['boards'].values()):
             raise RuntimeError('not all boards READY; prepare required')
+        if args.action == 'reconfig' and result['reconfig']['stuck']:
+            raise RuntimeError('the other boards are READY; a power cycle is needed for '
+                               + ', '.join(result['reconfig']['stuck']) + ' (its bus controller is stuck)')
         access.close()  # The monitor can read scalers during the ensuing DAQ session.
         if args.action == 'run':
             preflight = {'time': time.time(), 'manifest_sha256': result['manifest_sha256'], 'boards': result['boards'], 'release': result['release'],

@@ -147,6 +147,88 @@ class ReconfigTests(unittest.TestCase):
             self.assertIn('Timeout', m.reconfig_write(['/fake/rf', '192.0.2.30'], []))  # the board is reloading
 
 
+class ReconfigTwoBoardsTests(unittest.TestCase):
+    """A board whose bus controller is stuck is left out and the others go on; mezzanines can be left out per board."""
+    IDENTITY = {'192.0.2.16': 0xf1000209, '192.0.2.18': 0x00020003, '192.0.2.30': 0xc480020a, '192.0.2.31': 0xc480020a}
+
+    def manifest(self, d):
+        import yaml
+        doc = yaml.safe_load((pathlib.Path(SETUP[1])).read_text())
+        doc['data_sources']['hrtdc2'] = dict(doc['data_sources']['hrtdc'], endpoint='192.0.2.31', serial='HRTDC2')
+        doc['operational_control']['boards']['hrtdc2'] = dict(doc['operational_control']['boards']['hrtdc'], mac='02:00:00:00:00:31')
+        path = pathlib.Path(d) / 'setup.yaml'
+        path.write_text(yaml.safe_dump(doc))
+        return ['--manifest', str(path)]
+
+    def run_case(self, write=None, extra=(), identity=None):
+        identity = identity or (lambda ip: self.IDENTITY[ip])
+        def read(reader, ip, address, width, events):
+            return 0 if address == 0x00b00000 else identity(ip)
+        ready = {}
+        def inspect(board, reader, events):
+            row = {'linked': True, 'ready': ready.get(board['endpoint'], board['role'] != 'hrtdc')}
+            return row
+        def invoke(command, events, timeout=10):
+            ready[command[1]] = True  # initialized
+            return 'DDR initialize succeeded (MZN-U) DDR initialize succeeded (MZN-D) LUT is ready! (MIF-U) LUT is ready! (MIF-D)'
+        writes = []
+        def reconfig_write(command, events, timeout=15):
+            writes.append(command)
+            if write:
+                write(command)
+            return ''
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'read', side_effect=read), \
+                patch.object(m, 'inspect', side_effect=inspect), patch.object(m, 'reconfig_write', side_effect=reconfig_write), \
+                patch.object(m, 'invoke', side_effect=invoke) as inv, patch.object(m.time, 'sleep'):
+            rc = m.main(self.manifest(d) + ['reconfig', '--reader', '/fake/reader', '--out', d + '/r'] + ReconfigTests.TOOLS + list(extra))
+            report = json.loads((pathlib.Path(d) / 'r' / 'report.json').read_text())
+        return rc, writes, [c.args[0] for c in inv.call_args_list], report
+
+    def test_stuck_board_is_left_out_and_the_others_go_on(self):
+        def write(command):
+            if command[1:] == ['192.0.2.30', 'low']:
+                raise RuntimeError('bus error on the reconfiguration request (the bus controller is stuck; a power cycle is needed)')
+        rc, writes, inits, report = self.run_case(write=write)
+        self.assertEqual(rc, 2)
+        self.assertIn('power cycle is needed for hrtdc', report['error'])
+        self.assertEqual(report['reconfig']['stuck'], ['hrtdc'])
+        self.assertNotIn(['/fake/rf', '192.0.2.30'], writes)  # no more requests to the stuck board
+        self.assertIn(['/fake/rf', '192.0.2.31'], writes)    # the next board still goes
+        self.assertEqual(inits, [['/fake/init', '192.0.2.31', 'both']])
+        self.assertTrue(report['boards']['hrtdc2']['ready'])
+        self.assertNotIn('hrtdc', report['boards'])
+        failed = [r for r in report['reconfig']['requests'] if 'error' in r]
+        self.assertEqual([(r['board'], r['fpga']) for r in failed], [('hrtdc', 'low')])
+
+    def test_stuck_root_stops_everything(self):
+        def write(command):
+            if command[1] == '192.0.2.16':
+                raise RuntimeError('bus error on the reconfiguration request (the bus controller is stuck; a power cycle is needed)')
+        rc, writes, inits, report = self.run_case(write=write)
+        self.assertEqual(rc, 2)
+        self.assertEqual(writes, [['/fake/rf', '192.0.2.16']])
+        self.assertEqual(inits, [])
+
+    def test_skip_mezzanines_of_one_board(self):
+        rc, writes, inits, report = self.run_case(extra=['--skip-mzn-reconfig', 'hrtdc'])
+        self.assertEqual(rc, 0, report.get('error'))
+        self.assertFalse([w for w in writes if w[0] == '/fake/rm' and w[1] == '192.0.2.30'])
+        self.assertIn(['/fake/rf', '192.0.2.30'], writes)  # its base is still reloaded
+        self.assertIn(['/fake/rm', '192.0.2.31', 'up'], writes)
+        self.assertEqual(report['reconfig']['skipped_mezzanines'], ['hrtdc'])
+
+    def test_skip_names_an_hrtdc_board(self):
+        rc, writes, inits, report = self.run_case(extra=['--skip-mzn-reconfig', 'receiver'])
+        self.assertEqual(rc, 2)
+        self.assertEqual(writes, [])
+
+    def test_progress_is_kept_when_it_stops(self):
+        rc, writes, inits, report = self.run_case(identity=lambda ip: 0, extra=['--reconfig-wait', '0'])
+        self.assertEqual(rc, 2)
+        self.assertEqual([(r['board'], r['fpga']) for r in report['reconfig']['requests']], [('root', 'base')])
+        self.assertIsNone(report['reconfig']['root_back_seconds'])
+
+
 class OutputTests(unittest.TestCase):
     def test_enable_and_restore(self):
         with patch.object(m,'read',side_effect=[0,4,0,0]), patch.object(m,'invoke') as call:

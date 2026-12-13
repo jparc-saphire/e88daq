@@ -51,8 +51,8 @@ class StartTests(unittest.TestCase):
 
 
 class PrepareTests(unittest.TestCase):
-    REPORT = {'action': 'prepare', 'result': 'FAIL_STOP', 'error': 'hrtdc31 initialize failed',
-              'boards': {'root': {'ready': True}, 'hrtdc30': {'ready': True}, 'hrtdc31': {'ready': False}}}
+    REPORT = {'action': 'prepare', 'result': 'FAIL_STOP', 'error': 'hrtdc2 initialize failed',
+              'boards': {'root': {'ready': True}, 'hrtdc30': {'ready': True}, 'hrtdc2': {'ready': False}}}
 
     def sessions(self, d, command):
         env = {'SESSION_OUT_BASE': f'{d}/out', 'SESSION_DATA_DIR': d, 'SESSION_WEBCTL': '127.0.0.1:1',
@@ -77,11 +77,11 @@ class PrepareTests(unittest.TestCase):
             time.sleep(0.2)
             st = s.prepare_state()
             self.assertFalse(st['running'])
-            self.assertEqual(st['report'], {'result': 'FAIL_STOP', 'error': 'hrtdc31 initialize failed',
-                                            'not_ready': ['hrtdc31'], 'boards': 3})
+            self.assertEqual(st['report'], {'result': 'FAIL_STOP', 'error': 'hrtdc2 initialize failed',
+                                            'not_ready': ['hrtdc2'], 'boards': 3})
             page = m.render(s)
             self.assertIn('Prepare boards', page)
-            self.assertIn('Not READY: hrtdc31', page)
+            self.assertIn('Not READY: hrtdc2', page)
             rows = [json.loads(x) for x in (pathlib.Path(d) / 'out' / 'sessions.jsonl').read_text().splitlines()]
             self.assertEqual(rows[-1]['action'], 'prepare')
             self.assertTrue(st['out'].endswith('-prepare'))
@@ -134,7 +134,7 @@ class ReconfigTests(unittest.TestCase):
             time.sleep(0.2)
             st = s.reconfig_state()
             self.assertFalse(st['running'])
-            self.assertEqual(st['report'], {'result': 'READY', 'error': None, 'not_ready': [], 'boards': 3, 'requests': 5})
+            self.assertEqual(st['report'], {'result': 'READY', 'error': None, 'not_ready': [], 'boards': 3, 'requests': 5, 'stuck': []})
             self.assertTrue(st['out'].endswith('-reconfig'))
             page = m.render(s)
             self.assertIn('action="reconfig"', page)
@@ -142,6 +142,18 @@ class ReconfigTests(unittest.TestCase):
             self.assertIn('Last reconfiguration', page)
             rows = [json.loads(x) for x in (pathlib.Path(d) / 'out' / 'sessions.jsonl').read_text().splitlines()]
             self.assertEqual(rows[-1]['action'], 'reconfig')
+
+    def test_stuck_board_is_shown(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'busy_processes', return_value=[]), \
+                patch.object(m, 'listening', return_value=False):
+            report = dict(self.REPORT, result='FAIL_STOP', error='a power cycle is needed for hrtdc2',
+                          reconfig={'requests': [{}] * 3, 'stuck': ['hrtdc2']})
+            report = json.dumps(report).replace("'", "'\\''")
+            s = self.sessions(d, f"mkdir -p {{out}}; echo '{report}' > {{out}}/report.json")
+            s.reconfig().wait()
+            time.sleep(0.2)
+            self.assertEqual(s.reconfig_state()['report']['stuck'], ['hrtdc2'])
+            self.assertIn('Power cycle needed: hrtdc2', m.render(s))
 
     def test_refused_while_preparing(self):
         with tempfile.TemporaryDirectory() as d, patch.object(m, 'busy_processes', return_value=[]), \

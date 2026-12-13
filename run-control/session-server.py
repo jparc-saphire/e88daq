@@ -322,6 +322,7 @@ class Sessions:
                                   'boards': len(boards)}
                 if kind == 'reconfig':
                     info['report']['requests'] = len((r.get('reconfig') or {}).get('requests') or [])
+                    info['report']['stuck'] = (r.get('reconfig') or {}).get('stuck') or []
                 path.write_text(json.dumps(info))
         info['running'] = alive
         return info
@@ -699,6 +700,7 @@ def render_reconfig(r, esc):
         done = (f'<br>Last reconfiguration ({esc(when)}): <span class="{cls}">{esc(str(rep.get("result")))}</span>'
                 f'{"<br>" + esc(str(rep.get("error"))) if rep.get("error") else ""}'
                 f'{"<br>Not READY: " + esc(", ".join(rep["not_ready"])) if rep.get("not_ready") else ""}'
+                f'{"<br><b>Power cycle needed: " + esc(", ".join(rep["stuck"])) + "</b>" if rep.get("stuck") else ""}'
                 f'<br><span class="muted">{esc(r.get("out", ""))}</span>')
     elif r.get('ended'):
         done = f'<br><span class="bad">The last reconfiguration ended without a report; see {esc(r.get("log", ""))}.</span>'
