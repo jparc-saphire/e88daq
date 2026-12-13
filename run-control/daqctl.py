@@ -107,17 +107,21 @@ def wait_for(check, seconds, interval=2):
 
 
 def reconfigure(boards, reader, reconfig_fpga, reconfig_mzn, events, wait=60, mzn_gap=5, log=None, skip_mzn=()):
-    """Reload every AMANEQ FPGA from flash: the root first, then (after its links are back) every other board, and for the
-    HR-TDC boards both mezzanines (one at a time, with a pause in between) before the base. Reads only identity and link
-    registers, never a mezzanine (a mezzanine that is still loading does not answer the bus bridge, and the bus controller
-    of the board then stops). The caller holds the board-access lock, so the scaler monitor does not read meanwhile.
+    """Reload every AMANEQ base FPGA from flash: the root first, then (after its links are back) every other board. Reloading
+    an HR-TDC base resets the logic of its mezzanines (forced reset), but does not reload them from flash. Only with
+    reconfig_mzn are the HR-TDC mezzanines reloaded too (one at a time, with a pause in between, before the base): the
+    mezzanine starts reloading about 150 ns before it answers the bus bridge, and on some boards it does not answer at all,
+    so the bus controller of the base waits for ever. Reads only identity and link registers, never a mezzanine (a mezzanine
+    that is still loading does not answer the bus bridge either). The caller holds the board-access lock, so the scaler
+    monitor does not read meanwhile.
 
     log (a dict) is filled as the work goes on, so that it is kept when an exception stops it. A board whose bus controller
     answers a request with a bus error is left out from then on (no more requests, not waited for) and listed in
     log['stuck']; the other boards go on. A stuck root stops everything. The mezzanines of the boards in skip_mzn are not
     reloaded (their base still is). Returns the names of the stuck boards."""
     log = {} if log is None else log
-    log.update(started=time.time(), requests=[], stuck=[], skipped_mezzanines=sorted(skip_mzn))
+    log.update(started=time.time(), requests=[], stuck=[], mezzanines=bool(reconfig_mzn),
+               skipped_mezzanines=sorted(skip_mzn) if reconfig_mzn else [])
     root_name, root = next((n, b) for n, b in boards.items() if b['role'] == 'root')
 
     def request(name, fpga, command):
@@ -156,7 +160,7 @@ def reconfigure(boards, reader, reconfig_fpga, reconfig_mzn, events, wait=60, mz
     for name, board in others:
         request(name, 'base', [reconfig_fpga, board['endpoint']])
     for name, board in hrtdc:
-        if name not in skip_mzn:
+        if reconfig_mzn and name not in skip_mzn:
             for slot in ('up', 'low'):
                 request(name, slot, [reconfig_mzn, board['endpoint'], slot])
                 if name not in log['stuck']:
@@ -233,10 +237,10 @@ def main(argv=None):
     ap.add_argument('--board-lock', help='shared board-access lock during preflight and preparation')
     ap.add_argument('--initialize')
     ap.add_argument('--reconfig-fpga', metavar='TOOL', help='reconfig: hul-common-lib reconfig_fpga (reloads a base FPGA from flash)')
-    ap.add_argument('--reconfig-mzn', metavar='TOOL', help='reconfig: amaneq-soft reconfig_mzn (reloads an HR-TDC mezzanine FPGA from flash)')
+    ap.add_argument('--reconfig-mzn', metavar='TOOL', help='reconfig: amaneq-soft reconfig_mzn; also reload the HR-TDC mezzanines from flash through the bus bridge (not by default: on some boards this stops the bus controller until a power cycle)')
     ap.add_argument('--reconfig-wait', type=float, default=60, metavar='S', help='reconfig: longest wait for identities and links to come back (default 60 s)')
     ap.add_argument('--mzn-gap', type=float, default=5, metavar='S', help='reconfig: pause after each mezzanine request (default 5 s)')
-    ap.add_argument('--skip-mzn-reconfig', action='append', default=[], metavar='BOARD', help='reconfig: do not reload the mezzanines of this HR-TDC board (its base is still reloaded); repeat for more boards')
+    ap.add_argument('--skip-mzn-reconfig', action='append', default=[], metavar='BOARD', help='reconfig with --reconfig-mzn: do not reload the mezzanines of this HR-TDC board (its base is still reloaded); repeat for more boards')
     ap.add_argument('--writer', help='pinned hul-common-lib write_register; required for run')
     ap.add_argument('--set-hbfstate')
     ap.add_argument('--out', required=True, help='new evidence directory; never reused')
@@ -290,8 +294,10 @@ def main(argv=None):
             raise ValueError('seconds must be positive')
         if args.action in ('prepare', 'reconfig') and not args.initialize:
             raise ValueError('--initialize is required for ' + args.action)
-        if args.action == 'reconfig' and not (args.reconfig_fpga and args.reconfig_mzn):
-            raise ValueError('--reconfig-fpga and --reconfig-mzn are required for reconfig')
+        if args.action == 'reconfig' and not args.reconfig_fpga:
+            raise ValueError('--reconfig-fpga is required for reconfig')
+        if args.skip_mzn_reconfig and not args.reconfig_mzn:
+            raise ValueError('--skip-mzn-reconfig applies with --reconfig-mzn only')
         if (args.reconfig_fpga or args.reconfig_mzn or args.skip_mzn_reconfig) and args.action != 'reconfig':
             raise ValueError('--reconfig-fpga, --reconfig-mzn and --skip-mzn-reconfig apply to reconfig only')
         unknown = [n for n in args.skip_mzn_reconfig if boards.get(n, {}).get('role') != 'hrtdc']

@@ -130,6 +130,24 @@ class ReconfigTests(unittest.TestCase):
         self.assertEqual(writes, [['/fake/rf', '192.0.2.16']])
         self.assertIn('root firmware identity not back', report['error'])
 
+    def test_base_only_by_default(self):
+        tools = ['--initialize', '/fake/init', '--reconfig-fpga', '/fake/rf']
+        saved, ReconfigTests.TOOLS = ReconfigTests.TOOLS, tools
+        try:
+            rc, writes, calls, _, report = self.run_case(rows=[True] * 9 + [True, True, False, True])
+        finally:
+            ReconfigTests.TOOLS = saved
+        self.assertEqual(rc, 0, report.get('error'))
+        self.assertEqual(writes, [['/fake/rf', '192.0.2.16'], ['/fake/rf', '192.0.2.18'], ['/fake/rf', '192.0.2.30']])
+        self.assertFalse(report['reconfig']['mezzanines'])
+        self.assertEqual([c.args[0] for c in calls], [['/fake/init', '192.0.2.30', 'both']])
+
+    def test_skip_needs_mezzanine_reconfig(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc = m.main(SETUP + ['reconfig', '--reader', '/fake/reader', '--initialize', '/fake/init', '--reconfig-fpga', '/fake/rf',
+                                 '--skip-mzn-reconfig', 'hrtdc', '--out', d + '/r'])
+            self.assertEqual(rc, 2)
+
     def test_tools_required(self):
         with tempfile.TemporaryDirectory() as d:
             rc = m.main(SETUP + ['reconfig', '--reader', '/fake/reader', '--initialize', '/fake/init', '--out', d + '/r'])
