@@ -51,8 +51,13 @@ wrappers that take the shared board-access lock.
   - Only identity, link and HBF registers are read while the boards reload, never a mezzanine: a mezzanine that is still
     loading does not answer the bus bridge, and the bus controller of its board then stops until a power cycle.
   - The reply to a reconfiguration request usually times out, because the board is already reloading. A bus error means
-    the bus controller of that board is stuck and did not take the request: the action stops there, and the board needs
-    a power cycle.
+    the bus controller of that board is stuck: the board gets no more requests and is not waited for, the other boards go
+    on and are prepared, and the action ends with `FAIL_STOP` naming the board, which needs a power cycle
+    (`reconfig.stuck`). A stuck root stops the action at once.
+  - `--skip-mzn-reconfig <board>` (repeatable) leaves the mezzanines of that HR-TDC board out; its base is still reloaded.
+    Use it for a board whose bus controller stops when its mezzanine is reloaded.
+  - The report keeps every request as it is sent (`reconfig.requests`, with the error of a failed one), so the progress
+    is recorded also when the action stops.
   - The board-access lock (`--board-lock`) is held from the first read to the end of the preparation, so the scaler
     monitor does not read a board while it reloads.
   - Use it when the data of an HR-TDC mezzanine is shifted by whole heartbeat frames.
