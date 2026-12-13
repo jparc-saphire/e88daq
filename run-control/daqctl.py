@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manifest-driven multi-board status, conditional HR-TDC preparation and HBF run.
+"""Manifest-driven multi-board status, conditional HR-TDC preparation, reconfiguration of every AMANEQ board and HBF run.
 
 run starts only from a clean tagged checkout of this repository (nestdaq/lib/release_info.py); --allow-untagged starts a
 test anyway and the run list entries record that. The check comes before any board is touched. After the boards are
@@ -70,6 +70,83 @@ def inspect(board, reader, events):
     return row
 
 
+def reconfig_write(command, events, timeout=15):
+    """Ask a board to reload its FPGA from flash (BCT reconfiguration register, or the mezzanine's through the bus bridge).
+
+    The board starts reloading as soon as it takes the write, so the reply usually times out: that is expected. A bus
+    error means the bus controller never took the request (it is stuck); only a power cycle or a reset from the root
+    over the MIKUMARI link clears that, so it stops the action."""
+    event = {'time': time.time(), 'command': list(map(str, command))}
+    events.append(event)
+    try:
+        p = subprocess.run(event['command'], capture_output=True, text=True, timeout=timeout)
+        event.update(rc=p.returncode, output=p.stdout + p.stderr)
+    except Exception as exc:
+        event.update(rc=None, error=str(exc))
+        raise
+    if 'bus error' in event['output'].lower():
+        raise RuntimeError('bus error on the reconfiguration request (the bus controller is stuck; a power cycle is needed): '
+                           + ' '.join(event['command'][1:]))
+    if p.returncode:
+        raise RuntimeError('reconfiguration request failed: ' + event['output'])
+    return event['output']
+
+
+def wait_for(check, seconds, interval=2):
+    """Seconds until check() returns true, or None after the time limit. A failing check (a board still loading) counts as false."""
+    start = time.monotonic()
+    while True:
+        try:
+            if check():
+                return round(time.monotonic() - start, 1)
+        except Exception:
+            pass
+        if time.monotonic() - start >= seconds:
+            return None
+        time.sleep(interval)
+
+
+def reconfigure(boards, reader, reconfig_fpga, reconfig_mzn, events, wait=60, mzn_gap=5):
+    """Reload every AMANEQ FPGA from flash: the root first, then (after its links are back) every other board, and for the
+    HR-TDC boards both mezzanines (one at a time, with a pause in between) before the base. Reads only identity and link
+    registers, never a mezzanine (a mezzanine that is still loading does not answer the bus bridge, and the bus controller
+    of the board then stops). The caller holds the board-access lock, so the scaler monitor does not read meanwhile."""
+    log = {'started': time.time(), 'requests': []}
+    root_name, root = next((n, b) for n, b in boards.items() if b['role'] == 'root')
+
+    def request(name, fpga, command):
+        reconfig_write(command, events)
+        log['requests'].append({'board': name, 'fpga': fpga, 'time': time.time()})
+
+    def identity_back(board):
+        return read(reader, board['endpoint'], board['identity_address'], 4, events) == board['identity_value']
+
+    def all_linked():
+        return all(inspect(board, reader, events)['linked'] for board in boards.values())
+
+    def step(key, check, what):
+        log[key] = wait_for(check, wait)
+        if log[key] is None:
+            raise RuntimeError(f'{what} not back within {wait} s after the reconfiguration')
+
+    request(root_name, 'base', [reconfig_fpga, root['endpoint']])
+    step('root_back_seconds', lambda: identity_back(root), 'root firmware identity')
+    step('links_back_after_root_seconds', all_linked, 'board links')
+    others = [(n, b) for n, b in boards.items() if b['role'] not in ('root', 'hrtdc')]
+    hrtdc = [(n, b) for n, b in boards.items() if b['role'] == 'hrtdc']
+    for name, board in others:
+        request(name, 'base', [reconfig_fpga, board['endpoint']])
+    for name, board in hrtdc:
+        for slot in ('up', 'low'):
+            request(name, slot, [reconfig_mzn, board['endpoint'], slot])
+            time.sleep(mzn_gap)
+        request(name, 'base', [reconfig_fpga, board['endpoint']])
+    step('boards_back_seconds', lambda: all(identity_back(b) for _, b in others + hrtdc), 'firmware identity of the boards')
+    step('links_back_seconds', all_linked, 'board links')
+    log['ended'] = time.time()
+    return log
+
+
 def capture_with_receiver_output(reader, writer, receiver_ip, root_ip, command, events):
     """Real B2TT only: enable bit 2, verify, capture, confirm HBF off, restore."""
     address = 0x30100000
@@ -128,11 +205,15 @@ def capture_outcome(out, data_file, webctl, no_file=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action', choices=['status', 'prepare', 'run'])
+    ap.add_argument('action', choices=['status', 'prepare', 'reconfig', 'run'])
     ap.add_argument('--manifest', default=str(ROOT / 'config/local/setup.yaml'))
     ap.add_argument('--reader', required=True)
     ap.add_argument('--board-lock', help='shared board-access lock during preflight and preparation')
     ap.add_argument('--initialize')
+    ap.add_argument('--reconfig-fpga', metavar='TOOL', help='reconfig: hul-common-lib reconfig_fpga (reloads a base FPGA from flash)')
+    ap.add_argument('--reconfig-mzn', metavar='TOOL', help='reconfig: amaneq-soft reconfig_mzn (reloads an HR-TDC mezzanine FPGA from flash)')
+    ap.add_argument('--reconfig-wait', type=float, default=60, metavar='S', help='reconfig: longest wait for identities and links to come back (default 60 s)')
+    ap.add_argument('--mzn-gap', type=float, default=5, metavar='S', help='reconfig: pause after each mezzanine request (default 5 s)')
     ap.add_argument('--writer', help='pinned hul-common-lib write_register; required for run')
     ap.add_argument('--set-hbfstate')
     ap.add_argument('--out', required=True, help='new evidence directory; never reused')
@@ -184,8 +265,12 @@ def main(argv=None):
             result['release'] = release_info.check(ROOT, allow_untagged=args.allow_untagged)
         if args.seconds <= 0:
             raise ValueError('seconds must be positive')
-        if args.action == 'prepare' and not args.initialize:
-            raise ValueError('--initialize is required for prepare')
+        if args.action in ('prepare', 'reconfig') and not args.initialize:
+            raise ValueError('--initialize is required for ' + args.action)
+        if args.action == 'reconfig' and not (args.reconfig_fpga and args.reconfig_mzn):
+            raise ValueError('--reconfig-fpga and --reconfig-mzn are required for reconfig')
+        if (args.reconfig_fpga or args.reconfig_mzn) and args.action != 'reconfig':
+            raise ValueError('--reconfig-fpga and --reconfig-mzn apply to reconfig only')
         if args.action == 'run' and not args.writer:
             raise ValueError('--writer is required for Receiver output control during run')
         if args.action == 'run' and not args.set_hbfstate:
@@ -200,7 +285,7 @@ def main(argv=None):
             raise ValueError('--webctl applies to the timeframe run only')
         if bool(args.mezzanines) != bool(args.mzn_reader):
             raise ValueError('--mezzanines and --mzn-reader go together')
-        if args.mezzanines and args.action == 'prepare':
+        if args.mezzanines and args.action in ('prepare', 'reconfig'):
             raise ValueError('--mezzanines applies to status and run only')
         if args.mzn_writer and (args.action != 'run' or not args.mezzanines):
             raise ValueError('--mzn-writer applies to run with --mezzanines only')
@@ -239,6 +324,15 @@ def main(argv=None):
             result.setdefault('warnings', []).append(warning)
             print('#W: ' + warning, file=sys.stderr)
         access.enter_context(mznctl.board_access_lock(args.board_lock))
+        if args.action == 'reconfig':
+            # Every board must answer, and the root HBF be off (no run), before the first request: a board whose bus
+            # controller is stuck cannot take one, and a reconfiguration during a run would cut it.
+            result['before'] = {name: inspect(board, args.reader, events) for name, board in boards.items()}
+            root = next(b for b in boards.values() if b['role'] == 'root')
+            if read(args.reader, root['endpoint'], 0x00b00000, 1, events) != 0:
+                raise RuntimeError('Root HBF must be off before a reconfiguration')
+            result['reconfig'] = reconfigure(boards, args.reader, args.reconfig_fpga, args.reconfig_mzn, events,
+                                             args.reconfig_wait, args.mzn_gap)
         for name, board in boards.items():
             result['boards'][name] = inspect(board, args.reader, events)
         root = next(b for b in boards.values() if b['role'] == 'root')
@@ -270,7 +364,7 @@ def main(argv=None):
             for line in problems:
                 result.setdefault('warnings', []).append(line)
                 print('#W: ' + line, file=sys.stderr)
-        if args.action == 'prepare':
+        if args.action in ('prepare', 'reconfig'):
             for name, board in boards.items():
                 if board['role'] != 'hrtdc' or result['boards'][name]['ready']:
                     continue

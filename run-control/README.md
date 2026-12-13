@@ -9,9 +9,13 @@ READER=$CTL/hul-common-lib/install/bin/read_register
 WRITER=$CTL/hul-common-lib/install/bin/write_register
 SET_HBFSTATE=$CTL/hul-common-lib/install/bin/set_hbfstate
 INITIALIZE=$CTL/amaneq-soft/install/StrHRTDC/bin/initialize
+RECONFIG_FPGA=$CTL/hul-common-lib/install/bin/reconfig_fpga
+RECONFIG_MZN=$CTL/amaneq-soft/install/StrHRTDC/bin/reconfig_mzn
 
 run-control/daqctl.py status  --reader "$READER" --out <new-dir>
 run-control/daqctl.py prepare --reader "$READER" --initialize "$INITIALIZE" --out <new-dir>
+run-control/daqctl.py reconfig --reader "$READER" --initialize "$INITIALIZE" \
+                              --reconfig-fpga "$RECONFIG_FPGA" --reconfig-mzn "$RECONFIG_MZN" --out <new-dir>
 run-control/daqctl.py run     --reader "$READER" --writer "$WRITER" --set-hbfstate "$SET_HBFSTATE" \
                               --run-number <E88 run number> --seconds 10 --out <new-dir>
 ```
@@ -35,6 +39,23 @@ wrappers that take the shared board-access lock.
   A missing or FAILED neighbor entry (for example left while a board was off) is probed once with `ping` and checked again.
 - `prepare` runs `initialize` only on HR-TDC boards that are not ready, and checks the success messages and the state afterwards.
   After power-up or a reset, run `status` and, if needed, `prepare`.
+- `reconfig` reloads every AMANEQ FPGA from flash and then prepares, as a power cycle would without touching the crates:
+  - It first reads every board (identity and links) and checks that the root HBF is off; a board that does not answer stops
+    it before any request.
+  - The root goes first. Every MIKUMARI link drops while it reloads; the action waits until the root identity and the links
+    of every board are back.
+  - Then every other board is reloaded. On an HR-TDC board both mezzanines go first, one at a time with a pause
+    (`--mzn-gap`, 5 s), and the base after them.
+  - It waits until every identity and link is back (`--reconfig-wait`, 60 s each), then initializes the HR-TDC boards as
+    `prepare` does. The report records the requests and how long each wait took (`reconfig`).
+  - Only identity, link and HBF registers are read while the boards reload, never a mezzanine: a mezzanine that is still
+    loading does not answer the bus bridge, and the bus controller of its board then stops until a power cycle.
+  - The reply to a reconfiguration request usually times out, because the board is already reloading. A bus error means
+    the bus controller of that board is stuck and did not take the request: the action stops there, and the board needs
+    a power cycle.
+  - The board-access lock (`--board-lock`) is held from the first read to the end of the preparation, so the scaler
+    monitor does not read a board while it reloads.
+  - Use it when the data of an HR-TDC mezzanine is shifted by whole heartbeat frames.
 - `run` requires every board ready and the root HBF off. It enables the Receiver record output (and restores it afterwards),
   starts `nestdaq/scripts/run-timeframe-chain.py --live`, switches the root HBF on for the capture and off at the end,
   and checks that the HBF is off again. `--builder separate-stf` uses the older one-file-per-board layout.
