@@ -89,6 +89,15 @@ if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
             self.assertIn('error', sync.poll(token))
         metrics[key] = {field: str(m.time.time_ns()).encode()}
         self.assertEqual(sync.poll(token)['run'], 42)
+        import e16_status
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'status.json'
+            e16_status.publish(path, env)
+            reader = m.AutoSync(path, {'E16_SOURCE': 'export'})
+            self.assertEqual(reader.poll(token)['run'], 42)
+            metrics[b'metrics:state-id'][field] = b'11'
+            e16_status.publish(path, env)
+            self.assertEqual(reader.poll(token)['state'], 'STOPPED')
         env['E16_HEARTBEAT_HASH'] = 'beat'
         for state in (b'2', b'3', b'13', b'99'):
             metrics[b'metrics:state-id'][field] = state
@@ -96,3 +105,40 @@ if (sent.join() !== 'RUN,STOP') throw Error('unexpected commands: ' + sent);
         metrics[b'metrics:state-id'][field] = b'11'
         metrics[b'beat'][field] = b'1'
         self.assertIn('error', sync.poll(token))
+
+    def test_export_to_controller(self):
+        import e16_status
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'status.json'
+            token = 'b' * 32
+            sync = m.AutoSync(path, {'E16_SOURCE': 'export'})
+            item = dict(state='RUNNING', run=7, updated_ns=m.time.time_ns(), start='now')
+            with patch.object(e16_status, 'e16_snapshot', return_value=item):
+                e16_status.publish(path, {})
+                self.assertEqual(sync.poll(token)['start'], 'now')
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                old = path.read_bytes()
+                with patch.object(e16_status.os, 'replace', side_effect=OSError):
+                    with self.assertRaises(OSError):
+                        e16_status.publish(path, {})
+                self.assertEqual(path.read_bytes(), old)
+                self.assertEqual(list(Path(root).iterdir()), [path])
+                item['updated_ns'] = 1
+                e16_status.publish(path, {})
+                self.assertIn('error', sync.poll(token))
+            path.unlink()
+            os.mkfifo(path)
+            self.assertIn('error', sync.poll(token))
+            path.unlink()
+            path.symlink_to('/dev/null')
+            self.assertIn('error', sync.poll(token))
+
+    def test_no_local_fallback(self):
+        import e16_status
+        import sys
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run([sys.executable, e16_status.__file__, '--once', root],
+                                    capture_output=True, text=True)
+            self.assertIn('not on NFS', result.stderr)
+            self.assertEqual(list(Path(root).iterdir()), [])

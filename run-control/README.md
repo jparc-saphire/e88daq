@@ -205,3 +205,26 @@ before and after GET of `run_info:latest_run_number`. Only READY (11)
 and RUNNING (12) are mapped to STOPPED and RUNNING. Both run number
 and start time must change on entry to RUNNING. Other states or inconsistent
 reads disarm tracking. Verify the actual ordering before using automatic control.
+
+### Publish status over an existing NFS share
+
+Run the publisher on the Redis side with Linux and Python 3.8 or later.
+Copy only `nestdaq/lib/e16_status.py` and `nestdaq/lib/redis_lite.py` into
+the same private directory. Export the six Redis connection variables above.
+Use a dedicated NFS directory with one trusted writer. The publisher checks
+the working directory mount before contacting Redis. Test a single update
+before running the foreground loop.
+
+```bash
+python3 e16_status.py --once "$STATUS_DIR"
+python3 e16_status.py "$STATUS_DIR"
+```
+
+Each successful sample replaces `status.json` atomically with mode 0644.
+On failure the old file ages out. Use a local path on the receiving server,
+set `E16_SOURCE=export` and set `E16_STATUS_FILE` to the full snapshot path.
+This mode checks both file age and the upstream timestamp and retains the
+run start value. Restrict write access to the trusted producer, since file
+changes can drive run transitions. Keep clocks synchronized and verify
+actual observations before enabling tracking. A blocked NFS write can stall
+the publisher. Stop the publisher before unmounting.

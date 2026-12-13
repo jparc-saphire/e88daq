@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -48,6 +49,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'nestdaq/lib'))
 import redis_lite  # noqa: E402
+from e16_status import e16_snapshot  # noqa: E402
 import run_settings  # noqa: E402
 
 COMMENT_KEY = 'run_info:run_comment'
@@ -201,38 +203,6 @@ def session_command(template, run_number, out, no_file=False, filter_settings=No
     return command
 
 
-def e16_snapshot(env):
-    """Bracket the run-number read with matching trigger-builder samples."""
-    def read(source, commands):
-        prefix = 'E16_' + source + '_'
-        host = env[prefix + 'HOST']
-        port, db = int(env[prefix + 'PORT']), int(env[prefix + 'DB'])
-        if not host or not 0 < port <= 65535 or db < 0:
-            raise ValueError
-        return redis_lite.commands(port, commands, host=host, db=db, timeout=0.25)
-
-    heartbeat_key = env.get('E16_HEARTBEAT_HASH', 'metrics:last-update-ns')
-
-    def metrics():
-        return read('METRICS', [('HGET', key, 'TrgBuilder-0') for key in
-                                ('metrics:state-id', 'metrics:start_time', heartbeat_key)])
-
-    before = metrics()
-    number, = read('RUN', [('GET', 'run_info:latest_run_number')])
-    state, start, heartbeat = metrics()
-    if before[:2] != [state, start] or not number or not number.isdigit():
-        raise ValueError
-    if heartbeat_key == 'metrics:last-update-ns':
-        if not heartbeat or not heartbeat.isdigit() or not 0 <= time.time_ns() - int(heartbeat) <= 3_000_000_000:
-            raise ValueError
-    elif not 0 <= time.time() - float(heartbeat) <= 3:
-        raise ValueError
-    if state == b'12' and not start:
-        raise ValueError
-    return {'state': {b'11': 'STOPPED', b'12': 'RUNNING'}[state],
-            'run': int(number), 'start': start.decode() if start else None}
-
-
 class AutoSync:
     """One polling controller per session server. Never replay a missed edge."""
 
@@ -244,8 +214,9 @@ class AutoSync:
         self.until = 0
 
     def poll(self, token):
-        redis = self.env.get('E16_SOURCE') == 'redis'
-        if self.env.get('E16_SOURCE', 'file') not in ('file', 'redis') or (redis and self.path):
+        source = self.env.get('E16_SOURCE', 'file')
+        redis = source == 'redis'
+        if source not in ('file', 'redis', 'export') or (redis and self.path):
             return {'error': 'Select one E16 source'}
         if not redis and not self.path:
             return {'error': 'No E16 source configured'}
@@ -259,20 +230,34 @@ class AutoSync:
                 if redis:
                     data = e16_snapshot(self.env)
                 else:
-                    with open(self.path, 'rb') as stream:
+                    def open_snapshot(path, flags):
+                        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+                    with open(self.path, 'rb', opener=open_snapshot) as stream:
+                        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                            raise ValueError
                         raw = stream.read(4097)
                         age = time.time() - os.fstat(stream.fileno()).st_mtime
                     if len(raw) > 4096 or not 0 <= age <= 3:
                         raise ValueError
                     data = json.loads(raw)
                 state, run = data['state'], data['run']
+                if source == 'export':
+                    stamp = data['updated_ns']
+                    if type(stamp) is not int or not 0 <= time.time_ns() - stamp <= 3_000_000_000:
+                        raise ValueError
+                    start = data['start']
+                    if start is not None and not isinstance(start, str):
+                        raise ValueError
+                    if state == 'RUNNING' and not start:
+                        raise ValueError
                 if state not in ('RUNNING', 'STOPPED') or type(run) is not int or not 0 <= run < 2**53:
                     raise ValueError
             except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError, redis_lite.RedisError):
                 return {'error': 'Missing, stale or invalid E16 status'}
             fresh = now >= self.until
             self.owner, self.until = token, now + 5
-            return {'state': state, 'run': run, 'fresh': fresh, 'start': data.get('start') if redis else None}
+            return {'state': state, 'run': run, 'fresh': fresh, 'start': data.get('start') if source != 'file' else None}
 
 
 class Sessions:
