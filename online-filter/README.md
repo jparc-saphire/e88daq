@@ -5,7 +5,7 @@ online analyzer (`../online-analyzer`), and the parameters (detector definition,
 E88 parameter files read by its `experiments/e88/Params`, so that the filter, the online analyzer and the offline
 analysis see the same channels. Nothing here needs ROOT or FairMQ.
 
-Every filter always mixes in an **unbiased prescale**: one TF out of N is kept by its position in the input, without
+Every filter always mixes in an **unbiased prescale**: one TF out of N is kept by input position (by run and TF hash for `b2tt-sc-qa`), without
 looking at its content, and marked as such. The prescaled TFs form an unbiased sample (for example to measure the
 efficiency of the filter). There is no setting without a prescale.
 
@@ -175,6 +175,35 @@ build/online-filter/bin/e88-sc-filter --kind b2tt-sc --input run000123.dat --out
     --param <e88param>/2026nov/index.txt --b2tt-slope 8.0003242 --b2tt-records 500 --b2tt-sc-gate -1250,-950
 ```
 
+## B2TT with timing and whole-frame samples (`b2tt-sc-qa`)
+
+This opt-in mode uses the same B2TT calibration and warm-up logic. Supply the slope from the settings or the command line.
+The defaults for this mode are 500 records, a gate of [−1500, −950] ns, SC and MRPC decision windows of 10 and 16 ns,
+and a warm-up coincidence interval of [−5, 20] ns. Explicit window and record options take precedence, including options
+passed at session start when changing the kind between runs. Check the effective settings in the summary.
+
+```bash
+build/online-filter/bin/e88-sc-filter --kind b2tt-sc-qa --input run000123.dat --output qa.dat \
+    --prescale 100 --param <e88param>/2026nov/index.txt --b2tt-slope 8.0003242
+build/online-filter/bin/e88-b2tt-timing qa.dat.marks.tsv.timing.bin > triggers.tsv
+```
+
+- In selected TFs keep every leading edge with any opposite end within the storage window. This includes multiple
+  partners. SC storage uses the larger of 30 ns and the SC decision window. MRPC uses its decision window.
+  Trailing edges follow their leading edges as for `sc-mrpc-pairs`.
+- A prescaled TF is **always whole**, even if it also passes a coincidence. It is written once. Select it by
+  `SplitMix64((run << 32) | tfId) % N == offset` using one increment and mix. N=100 gives about 1%.
+  Worker assignment does not enter the hash. Repeated TF ids in one run get the same decision.
+- Each worker writes `MARKS.timing.bin` next to its marks. All integers are little endian. The eight ASCII bytes
+  `B2TTQA01` and the uint64 run number precede one entry per received TF. Each entry starts with four uint32 values
+  (TF id, input bytes, output bytes including zero for rejection, record count shifted left by eight bits OR flags).
+  Bits 0 through 5 indicate sample, ready at start, B2TT pass, warm-up coincidence, malformed input and pruning.
+  Each calibration trigger follows as its five original uint64 words, in input order. Malformed TFs have no records.
+- The timing reader emits one TSV row per calibration trigger. Check its totals against `received`, `kept` and
+  `b2tt_trigger_records` in the summary to detect missing whole entries. For matching, require valid timestamps and IDs.
+  Merge workers in TF order accounting for wrap. Preserve the record frame number separately from the enclosing TF id.
+  Check for a summary error, failed sends and missing upstream frames before interpreting the result.
+
 ## E16 accept-SC time distribution (`e88-e16-sc-scan`)
 
 An analysis helper, built with the other tools but not installed. It reads a FileSink file, forms the SC pairs and finds the accept
@@ -210,8 +239,8 @@ It reads the file only and handles about 700 time frames per second per process.
 
 ## In the DAQ chain (`e88-sc-filter-device`)
 
-The FairMQ device makes the same decision (`core/ScFilterRun`, `--kind sc` by default, `--kind sc-mrpc`, `--kind sc-mrpc-pairs`, `--kind e16-sc`, `--kind b2tt-sc`, `--kind trigger` or `--kind prescale`; `--mrpc-window`, `--sc-mrpc-window`, `--e16-sc-window`, the `--b2tt-*` options and `--trigger-segments` as above; the device takes `--option=VALUE`) on time frames
-received from a channel and sends the kept time frames unchanged to its output channel. It is built when FairMQ is found:
+The FairMQ device makes the same decision (`core/ScFilterRun`, `--kind sc` by default, `--kind sc-mrpc`, `--kind sc-mrpc-pairs`, `--kind e16-sc`, `--kind b2tt-sc`, `--kind b2tt-sc-qa`, `--kind trigger` or `--kind prescale`; `--mrpc-window`, `--sc-mrpc-window`, `--e16-sc-window`, the `--b2tt-*` options and `--trigger-segments` as above; the device takes `--option=VALUE`) on time frames
+received from a channel and sends the resulting time frames to its output channel. It is built when FairMQ is found:
 
 ```bash
 cmake -S online-filter -B build/online-filter -DCMAKE_PREFIX_PATH=<nestdaq prefix> && cmake --build build/online-filter -j
@@ -233,7 +262,7 @@ it otherwise, so the filter never holds up the run file; compare `received` in t
   `--e88-detector-def`, `--e88-channel-map`, `--e88-settings`), `--marks-dir` (required).
 - At every STOP it writes `<marks-dir>/runXXXXXX_sc.marks.tsv` (`_ps` for the plain prescale) and `runXXXXXX_sc.summary.json` (as the file version, plus `send_failed`).
   If the parameters cannot be read for the run, it logs the error, sends nothing and writes the error in the summary.
-- `--run-settings FILE` is read at every RUN (`core/RunSettings`): lines `kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|trigger|prescale|off` and `prescale N` replace the start
+- `--run-settings FILE` is read at every RUN (`core/RunSettings`): lines `kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|trigger|prescale|off` and `prescale N` replace the start
   options for that run, so the filter can be changed between runs without restarting the session. `off` keeps nothing in the run.
   A file that cannot be read is an error of that run (nothing is sent). The summary records the kind and N used (`"filter": "off"` for off).
   `--suffix S` keeps the names `runXXXXXX_S.*` for every run whatever the kind (the side-output FileSink is started with one suffix);

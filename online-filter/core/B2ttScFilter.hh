@@ -58,7 +58,7 @@ class B2ttScFilter {
   bool Configure(const nda::e88::DetectorDef& def, const nda::e88::ChannelMap& map, const B2ttScConfig& config,
                  std::string& error);
 
-  B2ttScResult Judge(const nda::format::TimeFrameView& tf);
+  B2ttScResult Judge(const nda::format::TimeFrameView& tf, std::vector<std::uint64_t>* triggerWords = nullptr);
 
   bool Ready() const { return fWindow.size() >= static_cast<std::size_t>(fConfig.records) && fHaveRef; }
   std::uint64_t Resets() const { return fResets; }

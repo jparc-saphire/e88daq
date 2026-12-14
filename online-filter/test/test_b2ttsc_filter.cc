@@ -236,6 +236,63 @@ int main() {
     CHECK(line.find("\tb2tt-sc\t") != std::string::npos);
     std::remove("bt.marks.tsv");
   }
+  {  // QA mode: storage windows do not change the decision or calibration.
+    e88filter::ScFilterOptions o;
+    CHECK(e88filter::ParseKind("b2tt-sc-qa", o.kind));
+    CHECK(std::string(e88filter::KindSuffix(o.kind)) == "b2tt-sc-qa");
+    o.param.detectorDef = "bt_det.txt";
+    o.param.channelMap = "bt_map.txt";
+    o.param.settings = "bt_set.txt";
+    o.b2ttRecords = 1;
+    o.prescale = 100;
+    e88filter::ScFilterRun run;
+    const char* marks = "qa.marks.tsv";
+    const char* timing = "qa.marks.tsv.timing.bin";
+    std::remove(marks);
+    std::remove(timing);
+    CHECK(run.Begin(o, 20, marks, error));
+    auto process = [&](const std::vector<std::uint64_t>& tf, int drop) {
+      auto n = Bytes(tf);
+      const auto* data = reinterpret_cast<const std::uint8_t*>(tf.data());
+      const bool kept = run.Process(data, n);
+      CHECK(kept == (drop >= 0));
+      if (kept) {
+        auto* result = run.Output(data, n);
+        CHECK_EQ(n + 8 * drop, Bytes(tf));
+        nda::format::TimeFrameView view;
+        CHECK(nda::format::ParseTimeFrame(result, n, view, error));
+      }
+    };
+    process(Frame(400, {}, {{5000, 0}}), -1);
+    // SC separation 30 is retained alongside the 10 ns decision pair.
+    // Two MRPC edges share the same opposite edge at the inclusive boundary.
+    process(Frame(401, {{0, 3600}, {1, 3610}, {2, 5000}, {3, 5030},
+                        {20, 4000}, {20, 4015}, {21, 4016}, {22, 4020}}, {{5000, 0}}), 1);
+    process(Frame(402, {{0, 3600}, {1, 3611}}, {{5000, 0}}), -1);
+    CHECK_EQ(run.Counts().b2ttPass, std::uint64_t{1});
+    CHECK_EQ(run.Counts().prescaled, std::uint64_t{0});
+    const auto summary = run.End();
+    CHECK(!run.WriteFailed());
+    CHECK(summary.find("\"b2tt_sc_gate_ns\": [-1500, -950]") != std::string::npos);
+    CHECK(summary.find("\"sc_storage_ns\": 30") != std::string::npos);
+    std::ifstream in(timing, std::ios::binary | std::ios::ate);
+    CHECK(in.tellg() == 16 + 3 * (16 + 40));
+    in.close();
+    std::remove(marks);
+    CHECK(!run.Begin(o, 20, marks, error));  // exclusive timing file
+    std::remove(timing);
+    o.prescale = 1;
+    CHECK(run.Begin(o, 20, marks, error));
+    process(Frame(400, Cat(Cat(ScPair(0, 2000), MrpcPair(1, 2010)), {{6, 9000}}), {{5000, 0}}), 0);
+    process(Frame(401, Cat(ScPair(0, 3600), {{6, 9000}}), {{5000, 0}}), 0);
+    process(Frame(402, {}, {}), 0);
+    CHECK_EQ(run.Counts().prescaled, std::uint64_t{3});
+    CHECK_EQ(run.Counts().prunedFrames, std::uint64_t{0});
+    CHECK_EQ(run.Counts().prescaleOnly, std::uint64_t{1});
+    run.End();
+    std::remove(marks);
+    std::remove(timing);
+  }
   {  // names of the kind
     e88filter::RunSettings s{"sc", 100};
     std::ofstream("bt_rs.txt") << "kind b2tt-sc\nprescale 50\n";
@@ -244,6 +301,9 @@ int main() {
     e88filter::FilterKind fk;
     CHECK(e88filter::ParseKind("b2tt-sc", fk) && fk == e88filter::FilterKind::kB2ttSc);
     CHECK(std::string(e88filter::KindSuffix(fk)) == "b2tt-sc");
+    std::ofstream("bt_rs.txt") << "kind b2tt-sc-qa\nprescale 100\n";
+    CHECK(e88filter::ReadRunSettings("bt_rs.txt", s, error));
+    CHECK(s.kind == "b2tt-sc-qa" && s.prescale == 100);
     std::remove("bt_rs.txt");
   }
   for (const char* f : {"bt_det.txt", "bt_map.txt", "bt_set.txt"}) std::remove(f);

@@ -1,4 +1,4 @@
-// Unbiased prescale: selects one time frame out of `factor` by its position in the input, without looking at
+// Unbiased prescale: selects one time frame out of `factor` by input position or a hash of run and TF id, without looking at
 // its content. Every filter of this directory always runs one, so that the selected time frames form an
 // unbiased sample (DEC-003 of the records repository: an unbiased prescale is always mixed in).
 // This file depends on neither ROOT nor FairMQ.
@@ -27,6 +27,13 @@ class Prescale {
   }
   // `index` counts every time frame received, from 0.
   bool Select(std::uint64_t index) const { return fFactor > 0 && index % fFactor == fOffset; }
+  // SplitMix64 on run and TF id, independent of worker assignment and detector content.
+  bool SelectFrame(std::uint64_t run, std::uint32_t id) const {
+    std::uint64_t x = ((run << 32) | id) + 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return Select(x ^ (x >> 31));
+  }
   std::uint64_t Factor() const { return fFactor; }
   std::uint64_t Offset() const { return fOffset; }
 

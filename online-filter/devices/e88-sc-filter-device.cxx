@@ -75,7 +75,7 @@ class ScFilterDevice : public fair::mq::Device {
     if (fMarksDir.empty()) throw std::runtime_error("--marks-dir is required");
     fOptions = e88filter::ScFilterOptions{};
     if (!e88filter::ParseKind(fConfig->GetProperty<std::string>(OptionKey::Kind), fOptions.kind))
-      throw std::runtime_error("--kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, trigger or prescale");
+      throw std::runtime_error("--kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, b2tt-sc-qa, trigger or prescale");
     fOptions.prescale = std::stoull(fConfig->GetProperty<std::string>(OptionKey::Prescale));
     fOptions.prescaleOffset = std::stoull(fConfig->GetProperty<std::string>(OptionKey::PrescaleOffset));
     if (fOptions.prescale == 0) throw std::runtime_error("--prescale N (N >= 1) is required: an unbiased prescale is always mixed in");
@@ -194,7 +194,10 @@ class ScFilterDevice : public fair::mq::Device {
       out += part->GetSize();
     }
     const auto* frame = reinterpret_cast<const std::uint8_t*>(fBuffer.data());
-    if (!fFilter.Process(frame, size)) return true;
+    const bool failed = fFilter.WriteFailed();
+    const bool keep = fFilter.Process(frame, size);
+    if (!failed && fFilter.WriteFailed()) LOG(error) << "e88-sc-filter: timing write failed for " << fStem;
+    if (!keep) return true;
     std::size_t outSize = size;
     const std::uint8_t* kept = fFilter.Output(frame, outSize);
     if (kept != frame) {  // sc-mrpc-pairs: send the rewritten time frame as one message
@@ -218,6 +221,7 @@ class ScFilterDevice : public fair::mq::Device {
     std::string summary;
     if (fActive) {
       summary = fFilter.End({{"device", "true"}, {"send_failed", std::to_string(fSendFailed)}});
+      if (fFilter.WriteFailed()) LOG(error) << "e88-sc-filter: marks or timing write failed for " << fStem;
       const auto& c = fFilter.Counts();
       LOG(info) << "e88-sc-filter: run " << fRun << ": received " << c.received << ", kept " << c.kept << " (sc "
                 << c.scPass << ", prescaled " << c.prescaled << ", malformed " << c.malformed << "), send failed "
@@ -254,7 +258,7 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::OutputChannelName, bpo::value<std::string>()->default_value("out"), "Name of the output channel")
     (OptionKey::RunNumber, bpo::value<std::string>(), "Run number (given by the DAQ service plugin)")
     (OptionKey::Kind, bpo::value<std::string>()->default_value("sc"),
-     "sc: SC up/down coincidence filter with the prescale; prescale: only the prescale (no parameters)")
+     "Filter kind, including b2tt-sc-qa for all compatible pairs, whole-frame samples and timing")
     (OptionKey::MarksDir, bpo::value<std::string>()->default_value(""),
      "Directory of run<NNNNNN>_sc.marks.tsv and run<NNNNNN>_sc.summary.json (required)")
     (OptionKey::Prescale, bpo::value<std::string>()->default_value("0"),
@@ -286,7 +290,7 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::AllowUnassigned, bpo::value<bool>()->default_value(false)->implicit_value(true),
      "Skip E88 channel-map rows with '-' in fem_ip and ch instead of failing")
     (OptionKey::RunSettingsFile, bpo::value<std::string>()->default_value(""),
-     "File read at every RUN with 'kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|trigger|prescale|off' and 'prescale N' lines (empty: the start options for every run)")
+     "File read at every RUN with 'kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|trigger|prescale|off' and 'prescale N' lines (empty: the start options for every run)")
     (OptionKey::Suffix, bpo::value<std::string>()->default_value(""),
      "Suffix of run<NNNNNN>_<suffix>.marks.tsv and .summary.json (default: sc or ps from --kind)");
 }

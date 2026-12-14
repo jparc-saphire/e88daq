@@ -210,7 +210,7 @@ def main():
     p.add_argument('--webctl',metavar='ADDR:PORT',help='hand control to daq-webctl listening here (for example 127.0.0.1:8080); --seconds is ignored')
     p.add_argument('--sc-filter-prescale',type=int,metavar='N',help='run the SC coincidence filter on the dqm output; N: unbiased prescale (keep 1 of N time frames regardless of content, N >= 1)')
     p.add_argument('--e88-param',type=Path,help='E88 parameter index for the SC filter (required with --sc-filter-prescale)')
-    p.add_argument('--filter-kind',choices=['sc','sc-mrpc','sc-mrpc-pairs','e16-sc','b2tt-sc','trigger'],default='sc',help='kind of the filter given by --sc-filter-prescale at the start (the session page can change it between runs); the output files are named after it unless it is sc')
+    p.add_argument('--filter-kind',choices=['sc','sc-mrpc','sc-mrpc-pairs','e16-sc','b2tt-sc','b2tt-sc-qa','trigger'],default='sc',help='kind of the filter given by --sc-filter-prescale at the start (the session page can change it between runs); the output files are named after it unless it is sc')
     p.add_argument('--filter-workers',type=int,default=1,metavar='N',help='run N filter devices side by side on the dqm output, each with its own output files (_w1 ... _wN) and its own unbiased prescale; one filter handles about 0.3 GB/s of the sc-mrpc kinds')
     p.add_argument('--filter-without-file',action='store_true',help='with --no-file keep the side-output filter (its files are then the only output of the run)')
     p.add_argument('--initial-filter-settings',metavar='KIND:N',help='kind and prescale factor written to run-settings.txt at the start (the settings of the previous session); the device starts as given by --sc-filter-prescale or --prescale-filter, and reads this file at every RUN. Ignored, with a warning, when the session has no filter or the kind needs parameters (--e88-param) that are not given')
@@ -278,7 +278,7 @@ def main():
         if not a.sc_filter_exe.is_file():p.error(f'filter device not built: {a.sc_filter_exe}')
         for sfx in suffixes:
             stem=data_file.parent/f'run{a.run_number:06d}_{sfx}'
-            for x in [stem.with_suffix('.dat'),Path(f'{stem}.marks.tsv'),Path(f'{stem}.summary.json')]:
+            for x in [stem.with_suffix('.dat'),Path(f'{stem}.marks.tsv'),Path(f'{stem}.marks.tsv.timing.bin'),Path(f'{stem}.summary.json')]:
                 if x.exists():p.error(f'refusing existing filter output: {x}')
     if not 1<=a.monitor_prescale<=2147483647:p.error('--monitor-prescale must be a positive 32-bit integer')
     if a.dqm_bind:

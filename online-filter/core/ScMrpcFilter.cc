@@ -41,6 +41,24 @@ void MakePairs(std::vector<double>& a, std::vector<double>& b, double window, st
   }
 }
 
+// Both sorted lists are scanned twice. Each edge only needs one partner, even at high occupancy.
+template <class Hit>
+void KeepAll(std::vector<Hit>& a, std::vector<Hit>& b, double window, std::vector<char>& keep) {
+  const auto byTime = [](const Hit& x, const Hit& y) { return x.time < y.time; };
+  std::sort(a.begin(), a.end(), byTime);
+  std::sort(b.begin(), b.end(), byTime);
+  const auto mark = [&](const auto& side, const auto& other) {
+    auto it = other.begin();
+    for (const auto& h : side) {
+      while (it != other.end() && it->time < h.time - window) ++it;
+      if (it == other.end()) break;
+      if (it->time <= h.time + window) keep[h.word] = 1;
+    }
+  };
+  mark(a, b);
+  mark(b, a);
+}
+
 // The same pairing for hits that carry the index of their word: marks both words of every pair in `keep`.
 template <class Hit>
 void KeepPairs(std::vector<Hit>& a, std::vector<Hit>& b, double window, std::vector<char>& keep) {
@@ -237,7 +255,10 @@ void ScMrpcFilter::Prune(const nda::format::TimeFrameView& tf, const std::uint8_
     auto& a = fHits[0][c];
     auto& b = fHits[1][c];
     if (a.empty() || b.empty()) continue;
-    KeepPairs(a, b, fCounterGroup[c] == 0 ? fConfig.scPairNs : fConfig.mrpcPairNs, fKeep);
+    if (fConfig.allScPairNs > 0)
+      KeepAll(a, b, fCounterGroup[c] == 0 ? fConfig.allScPairNs : fConfig.mrpcPairNs, fKeep);
+    else
+      KeepPairs(a, b, fCounterGroup[c] == 0 ? fConfig.scPairNs : fConfig.mrpcPairNs, fKeep);
   }
   // 2. Trailing edges of the SC and MRPC channels follow their leading edge. The words of a heartbeat frame are not in time
   // order (the board sends the leading edges of a frame first and the trailing edges after them), so the edges of a

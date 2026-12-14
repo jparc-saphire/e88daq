@@ -1,4 +1,4 @@
-// One run of a filter, shared by the file versions and the FairMQ device. Five kinds:
+// One run of a filter, shared by the file versions and the FairMQ device. Available kinds:
 //   sc        SC coincidence filter with the unbiased prescale: loads the E88 parameters for the run and keeps the
 //             time frames with an SC up/down pair, and the prescaled ones
 //   sc-mrpc    SC and MRPC coincidence with the unbiased prescale: keeps the time frames with an SC pair and an MRPC pair
@@ -12,13 +12,16 @@
 //   b2tt-sc   B2TT-timed SC filter with the unbiased prescale: predicts the time of each E16 physics trigger from its B2TT
 //             record (E16 time stamp, calibrated on the lower edge of the record times) and keeps the time frames with an SC pair
 //             in the gate around it; until the calibration is ready (start of the run, after a pause) it decides as sc-mrpc-pairs
+//   b2tt-sc-qa  B2TT selection with all compatible pairs, hashed whole frames and a timing file
 //   prescale  plain prescale: keeps one time frame out of N by position; no parameters, the content is not read
 // It writes the marks of the kept time frames and the summary. The caller writes or sends what Output() returns for a kept time
-// frame: the time frame itself, except for sc-mrpc-pairs.
+// frame: the original frame or a pruned copy for the pair and B2TT kinds.
 // This file depends on neither ROOT nor FairMQ.
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
+#include <memory>
 #include <fstream>
 #include <map>
 #include <string>
@@ -35,20 +38,22 @@
 
 namespace e88filter {
 
-enum class FilterKind { kSc, kPrescale, kTrigger, kScMrpc, kScMrpcPairs, kE16Sc, kB2ttSc };
+enum class FilterKind { kSc, kPrescale, kTrigger, kScMrpc, kScMrpcPairs, kE16Sc, kB2ttSc, kB2ttScQa };
+inline bool IsB2tt(FilterKind k) { return k == FilterKind::kB2ttSc || k == FilterKind::kB2ttScQa; }
 inline const char* KindName(FilterKind k) {
-  return k == FilterKind::kSc ? "sc_pair" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kE16Sc ? "e16_sc" : k == FilterKind::kB2ttSc ? "b2tt_sc" : k == FilterKind::kScMrpc ? "sc_mrpc" : k == FilterKind::kScMrpcPairs ? "sc_mrpc_pairs" : "prescale";
+  return k == FilterKind::kSc ? "sc_pair" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kE16Sc ? "e16_sc" : k == FilterKind::kB2ttScQa ? "b2tt_sc_qa" : k == FilterKind::kB2ttSc ? "b2tt_sc" : k == FilterKind::kScMrpc ? "sc_mrpc" : k == FilterKind::kScMrpcPairs ? "sc_mrpc_pairs" : "prescale";
 }
 // The word of the options and of the run settings (the names ParseKind takes, the current ones).
 inline const char* KindToken(FilterKind k) {
-  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kE16Sc ? "e16-sc" : k == FilterKind::kB2ttSc ? "b2tt-sc" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "prescale";
+  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trigger" : k == FilterKind::kE16Sc ? "e16-sc" : k == FilterKind::kB2ttScQa ? "b2tt-sc-qa" : k == FilterKind::kB2ttSc ? "b2tt-sc" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "prescale";
 }
-// "sc", "sc-mrpc", "sc-mrpc-pairs", "e16-sc", "b2tt-sc", "prescale" or "trigger"; false for anything else.
+// "sc", "sc-mrpc", "sc-mrpc-pairs", "e16-sc", "b2tt-sc", "b2tt-sc-qa", "prescale" or "trigger"; false for anything else.
 inline bool ParseKind(const std::string& s, FilterKind& k) {
   if (s == "sc") k = FilterKind::kSc;
   else if (s == "prescale") k = FilterKind::kPrescale;
   else if (s == "trigger") k = FilterKind::kTrigger;
   else if (s == "e16-sc") k = FilterKind::kE16Sc;
+  else if (s == "b2tt-sc-qa") k = FilterKind::kB2ttScQa;
   else if (s == "b2tt-sc") k = FilterKind::kB2ttSc;
   else if (s == "sc-mrpc" || s == "scmrpc") k = FilterKind::kScMrpc;  // "scmrpc": the first name of the kind
   else if (s == "sc-mrpc-pairs" || s == "scmrpcslim") k = FilterKind::kScMrpcPairs;
@@ -57,7 +62,7 @@ inline bool ParseKind(const std::string& s, FilterKind& k) {
 }
 // Suffix of the output names: run<NNNNNN>_<suffix>.dat
 inline const char* KindSuffix(FilterKind k) {
-  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trig" : k == FilterKind::kE16Sc ? "e16-sc" : k == FilterKind::kB2ttSc ? "b2tt-sc" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "ps";
+  return k == FilterKind::kSc ? "sc" : k == FilterKind::kTrigger ? "trig" : k == FilterKind::kE16Sc ? "e16-sc" : k == FilterKind::kB2ttScQa ? "b2tt-sc-qa" : k == FilterKind::kB2ttSc ? "b2tt-sc" : k == FilterKind::kScMrpc ? "sc-mrpc" : k == FilterKind::kScMrpcPairs ? "sc-mrpc-pairs" : "ps";
 }
 
 struct ScFilterOptions {
@@ -104,7 +109,7 @@ class ScFilterRun {
   bool Begin(const ScFilterOptions& options, std::uint64_t run, const std::string& marksPath, std::string& error);
   // Judges one time frame (8-byte aligned). Returns true when it is kept; the mark is then written.
   bool Process(const std::uint8_t* data, std::size_t size);
-  // The bytes to write or send for the time frame just kept by Process(): `data` itself, or for sc-mrpc-pairs the copy
+  // The bytes to write or send for the time frame just kept by Process(): `data` itself, or the pruned copy
   // without the unpaired SC and MRPC hits (valid until the next Process()). `size` is the input size on entry, the output size on return.
   const std::uint8_t* Output(const std::uint8_t* data, std::size_t& size) const {
     if (!fUsePruned) return data;
@@ -114,6 +119,7 @@ class ScFilterRun {
   // Closes the marks file and returns the summary as JSON; `extra` is added as further "key": value lines.
   std::string End(const std::vector<std::pair<std::string, std::string>>& extra = {});
 
+  bool WriteFailed() const { return fWriteFailed; }
   const ScFilterCounts& Counts() const { return fCounts; }
   const Parameters& Params() const { return fParams; }
   const std::string& LastError() const { return fLastError; }
@@ -124,7 +130,7 @@ class ScFilterRun {
   bool BeginTrigger(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   bool BeginE16Sc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
   bool BeginB2ttSc(const ScFilterOptions& options, std::uint64_t run, std::string& error);
-  void JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::string& reasons);
+  void JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::string& reasons, bool whole = false);
   void PruneScMrpc(const std::uint8_t* data);
   ScFilterOptions fOptions;
   Parameters fParams;
@@ -143,6 +149,10 @@ class ScFilterRun {
   std::uint64_t fRun = 0;
   std::string fMarksPath;
   std::ofstream fMarks;
+  void WriteTiming(std::uint32_t id, std::size_t size, std::size_t output, unsigned flags);
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> fTiming{nullptr, &std::fclose};
+  std::vector<std::uint64_t> fTriggerWords;
+  bool fWriteFailed = false;
   nda::format::TimeFrameView fView;
   std::string fLastError;
   std::vector<std::uint8_t> fPruned;
