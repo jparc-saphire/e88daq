@@ -66,7 +66,7 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     the run file, with `runXXXXXX_sc.marks.tsv` and `runXXXXXX_sc.summary.json`. The run file is unchanged: the TimeFrameBuilder
     sends to the side output only when the filter can take the time frame. The summaries are copied into the chain report.
     `--prescale-filter N` runs the plain prescale (1 of N time frames, content not read, no parameters) the same way and writes
-    `runXXXXXX_ps.dat`. One side-output filter per session. Its kind (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `trigger`, `prescale`, `off`) and N can be changed between runs:
+    `runXXXXXX_ps.dat`. One side-output filter per session. Its kind (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `b2tt-sc-qa`, `trigger`, `prescale`, `off`) and N can be changed between runs:
     the filter reads `run-settings.txt` in the output directory at every RUN (written at the start, replaced by the session page;
     `--initial-filter-settings KIND:N` makes the start value the settings of the previous session instead of the filter options),
     the file names keep the suffix of the session, and the summary of each run records the kind and N used.
@@ -115,11 +115,14 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
   - In every run the launcher also leaves the TimeFrameBuilder's debug lines for incomplete time frames (`#D Output incomplete TF`,
     `#D TFB Fail.`) out of `TimeFrameBuilder.log`: it counts them and writes one summary line per minute. Sources that lose heartbeat
     frames made these lines 5 GB in eight hours; the number of incomplete time frames stays in the online analyzer.
+  - `--filter-kind b2tt-sc-qa --sc-filter-prescale 100` selects about 1% whole frames by run and TF hash and writes
+    per-worker `.marks.tsv.timing.bin` files. Supply the calibrated slope with `--filter-b2tt-slope` or the parameter settings.
+    See [the filter options and timing format](../online-filter/README.md#b2tt-with-timing-and-whole-frame-samples-b2tt-sc-qa).
   - `--filter-without-file` (with `--no-file` and a side-output filter) keeps the filter instead of skipping it: the filter's files are then the only output of the
-    run (the live monitor remains available). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `trigger`;
+    run (the live monitor remains available). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `b2tt-sc-qa`, `trigger`;
     the output files are named after it) and `--filter-workers N` runs N filter devices on the same `dqm` output, each with its own files (`_w1` ... `_wN`) and its own
     unbiased prescale (1 of N of the time frames it receives). One filter of the `sc-mrpc` kinds handles about 0.3 GB/s of time frames; the TimeFrameBuilder skips
-    the time frames that no filter can take, so too few workers lose time frames (without a bias). Marks and summaries are written per worker.
+    the time frames that no filter can take, so too few workers lose time frames (check for losses under load). Marks and summaries are written per worker.
   - `--no-file` starts no FileSink, so no run file is written; the TimeFrameBuilder runs with `--discard-output true` and
     discards the time frames. Its error line for every discarded time frame (about 0.1 kB, some 0.7 GB per hour) is left out of
     `TimeFrameBuilder.log`: the launcher counts these lines, writes one summary line per minute, and records the total in

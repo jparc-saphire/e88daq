@@ -3,6 +3,9 @@
 #include <sys/stat.h>
 
 #include <cstdio>
+#include <iomanip>
+#include <algorithm>
+#include <endian.h>
 #include <sstream>
 
 #include "format/NestdaqHeaders.hh"
@@ -27,6 +30,26 @@ std::string JsonString(const std::string& s) {
 bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const std::string& marksPath,
                         std::string& error) {
   fOptions = options;
+  fWriteFailed = false;
+  fLastError.clear();
+  fTiming.reset();
+  const bool qa = options.kind == FilterKind::kB2ttScQa;
+  if (qa) {
+    // Keep the QA defaults separate from the legacy settings and from other runs.
+    if (fOptions.windowNs <= 0) fOptions.windowNs = 10;
+    if (fOptions.mrpcWindowNs <= 0) fOptions.mrpcWindowNs = 16;
+    if (!fOptions.haveScMrpcWindow) {
+      fOptions.haveScMrpcWindow = true;
+      fOptions.scMrpcLoNs = -5;
+      fOptions.scMrpcHiNs = 20;
+    }
+    if (!fOptions.haveB2ttGate) {
+      fOptions.haveB2ttGate = true;
+      fOptions.b2ttGateLoNs = -1500;
+      fOptions.b2ttGateHiNs = -950;
+    }
+    if (fOptions.b2ttRecords <= 0) fOptions.b2ttRecords = 500;
+  }
   fRun = run;
   fCounts = ScFilterCounts{};
   fMarksPath = marksPath;
@@ -41,14 +64,30 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
   if ((options.kind == FilterKind::kScMrpc || options.kind == FilterKind::kScMrpcPairs) && !BeginScMrpc(options, run, error)) return false;
   if (options.kind == FilterKind::kTrigger && !BeginTrigger(options, run, error)) return false;
   if (options.kind == FilterKind::kE16Sc && !BeginE16Sc(options, run, error)) return false;
-  if (options.kind == FilterKind::kB2ttSc && !BeginB2ttSc(options, run, error)) return false;
+  if (IsB2tt(options.kind) && !BeginB2ttSc(fOptions, run, error)) return false;
   struct stat st;
   if (::stat(marksPath.c_str(), &st) == 0) {
     error = marksPath + " exists; outputs are never overwritten";
     return false;
   }
+  if (qa) {
+    const auto path = marksPath + ".timing.bin";
+    fTiming.reset(std::fopen(path.c_str(), "wbx"));
+    if (!fTiming) {
+      error = "cannot create " + path + " exclusively";
+      return false;
+    }
+    const std::uint64_t runLE = htole64(run);
+    if (std::fwrite("B2TTQA01", 1, 8, fTiming.get()) != 8 ||
+        std::fwrite(&runLE, 8, 1, fTiming.get()) != 1 || std::fflush(fTiming.get()) != 0) {
+      error = "cannot write " + path;
+      fTiming.reset();
+      return false;
+    }
+  }
   fMarks.open(marksPath);
   if (!fMarks) {
+    fTiming.reset();
     error = "cannot create " + marksPath;
     return false;
   }
@@ -87,6 +126,8 @@ bool ScFilterRun::BeginScMrpc(const ScFilterOptions& options, std::uint64_t run,
     error = "no SC-MRPC coincidence window: give --sc-mrpc-window LO,HI or e88sw_mrpc in the settings";
     return false;
   }
+  if (options.kind == FilterKind::kB2ttScQa)
+    fScMrpcConfig.allScPairNs = std::max(30.0, fScMrpcConfig.scPairNs);
   if (!fScMrpc.Configure(fParams.detectors, fParams.channels, fScMrpcConfig, error)) {
     error += " (windows and LSB come from the options or from sc_pair_window, mrpc_pair_window, e88sw_mrpc and tdc_lsb_ns of the settings)";
     return false;
@@ -156,7 +197,7 @@ bool ScFilterRun::BeginB2ttSc(const ScFilterOptions& options, std::uint64_t run,
 }
 
 // The sc-mrpc-pairs decision of one parsed time frame (fView): the reason and the pruned copy when it passes.
-void ScFilterRun::JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::string& reasons) {
+void ScFilterRun::JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::string& reasons, bool whole) {
   m = fScMrpc.Judge(fView);
   fCounts.scLeading += m.leading;
   fCounts.scPairsSeen += m.scPairs;
@@ -164,7 +205,7 @@ void ScFilterRun::JudgeScMrpc(const std::uint8_t* data, ScMrpcResult& m, std::st
   if (!m.pass) return;
   ++fCounts.scMrpcPass;
   reasons = "sc-mrpc";
-  if (fOptions.kind != FilterKind::kScMrpcPairs && fOptions.kind != FilterKind::kB2ttSc) return;
+  if (whole || (fOptions.kind != FilterKind::kScMrpcPairs && !IsB2tt(fOptions.kind))) return;
   PruneScMrpc(data);
 }
 
@@ -180,6 +221,18 @@ void ScFilterRun::PruneScMrpc(const std::uint8_t* data) {
   fCounts.pruned.trailingDropped += pr.trailingDropped;
 }
 
+// One entry per input, including rejected frames. Each v2 trigger occupies five words.
+void ScFilterRun::WriteTiming(std::uint32_t tfId, std::size_t size, std::size_t output, unsigned flags) {
+  const auto records = fTriggerWords.size() / 5;
+  const std::uint32_t header[] = {htole32(tfId), htole32(size), htole32(output),
+                                  htole32((static_cast<std::uint32_t>(records) << 8) | flags)};
+  for (auto& word : fTriggerWords) word = htole64(word);
+  if (size > UINT32_MAX || records > 0xffffff ||
+      std::fwrite(header, sizeof header, 1, fTiming.get()) != 1 ||
+      (!fTriggerWords.empty() && std::fwrite(fTriggerWords.data(), 8, fTriggerWords.size(), fTiming.get()) != fTriggerWords.size()))
+    fWriteFailed = true;
+}
+
 bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   const std::uint64_t index = fCounts.received++;
   fCounts.bytesIn += size;
@@ -192,6 +245,9 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   B2ttScResult b;
   std::uint32_t tfId = 0;
   if (size >= sizeof(::TimeFrame::Header)) tfId = reinterpret_cast<const ::TimeFrame::Header*>(data)->timeFrameId;
+  const bool qa = fOptions.kind == FilterKind::kB2ttScQa;
+  const bool sample = qa ? fPrescale.SelectFrame(fRun, tfId) : fPrescale.Select(index);
+  if (qa) fTriggerWords.clear();  // malformed frames must not reuse the preceding records
   if (fOptions.kind == FilterKind::kPrescale) {
     // The content is not read: a plain prescale keeps whatever it selects.
   } else if (fOptions.kind == FilterKind::kScMrpc || fOptions.kind == FilterKind::kScMrpcPairs) {
@@ -210,12 +266,12 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
         if (fOptions.kind == FilterKind::kScMrpcPairs) PruneScMrpc(data);
       }
     }
-  } else if (fOptions.kind == FilterKind::kB2ttSc) {
+  } else if (IsB2tt(fOptions.kind)) {
     if (!nda::format::ParseTimeFrame(data, size, fView, fLastError)) {
       ++fCounts.malformed;
       reasons = "malformed";  // never drop what cannot be judged
     } else {
-      b = fB2tt.Judge(fView);  // every time frame: its records keep the calibration going
+      b = fB2tt.Judge(fView, qa ? &fTriggerWords : nullptr);  // every time frame: its records keep the calibration going
       fCounts.b2ttRecords += b.records;
       fCounts.b2ttPredicted += b.predicted;
       fCounts.b2ttCoincidences += b.coincidences;
@@ -225,11 +281,11 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
         if (b.pass) {
           ++fCounts.b2ttPass;
           reasons = "b2tt-sc";
-          PruneScMrpc(data);  // as in sc-mrpc-pairs: the SC and MRPC hits without a partner are not written
+          if (!qa || !sample) PruneScMrpc(data);
         }
       } else {
         ++fCounts.b2ttWarmupFrames;
-        JudgeScMrpc(data, m, reasons);
+        JudgeScMrpc(data, m, reasons, qa && sample);
         r.counters = m.scPairs;
       }
     }
@@ -273,10 +329,16 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
       reasons = "sc";
     }
   }
-  if (fPrescale.Select(index)) {
+  if (sample) {
     ++fCounts.prescaled;
     if (reasons.empty()) ++fCounts.prescaleOnly;
     reasons += reasons.empty() ? "prescale" : ",prescale";
+  }
+  if (qa && !fWriteFailed) {
+    const auto output = reasons.empty() ? 0 : (fUsePruned ? fPruned.size() : size);
+    const unsigned flags = sample | (b.readyAtStart << 1) | (b.pass << 2) | (m.pass << 3) |
+                           ((reasons.find("malformed") == 0) << 4) | (fUsePruned << 5);
+    WriteTiming(tfId, size, output, flags);
   }
   if (reasons.empty()) return false;
   fMarks << index << '\t' << tfId << '\t' << fCounts.kept << '\t' << reasons << '\t' << r.counters << '\t' << r.module
@@ -288,6 +350,8 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
 
 std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::string>>& extra) {
   fMarks.close();
+  if (!fMarks) fWriteFailed = true;
+  if (fTiming && std::fclose(fTiming.release()) != 0) fWriteFailed = true;
   const auto& c = fCounts;
   std::ostringstream js;
   js << "{\n  \"filter\": \"" << KindName(fOptions.kind) << "\",\n  \"run_number\": " << fRun << ",\n  \"run_series\": "
@@ -296,11 +360,16 @@ std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::strin
     js << (i ? ", " : "") << "{\"kind\": " << JsonString(fParams.files[i].first) << ", \"path\": "
        << JsonString(fParams.files[i].second) << ", \"sha256\": " << JsonString(fParams.sha256[i]) << "}";
   js << "]";
+  if (fWriteFailed) js << ",\n  \"error\": \"marks or timing write failed\"";
+  if (fOptions.kind == FilterKind::kB2ttScQa)
+    js << std::setprecision(17) << ",\n  \"timing\": " << JsonString(fMarksPath + ".timing.bin")
+       << ",\n  \"prescale_method\": \"splitmix64-run-tf-v1\",\n  \"all_pairs\": true,\n  \"sc_storage_ns\": "
+       << fScMrpcConfig.allScPairNs;
   if (fOptions.kind == FilterKind::kSc)
     js << ",\n  \"window_ns\": " << fConfig.windowNs << ",\n  \"tdc_lsb_ns\": " << fConfig.tdcLsbNs
      << ",\n  \"b2tt_data_type\": " << fConfig.b2ttDataType << ",\n  \"sc_counters\": " << fFilter.Counters().size()
      << ",\n  \"sc_channels\": " << fFilter.ChannelsUsed();
-  if (fOptions.kind == FilterKind::kB2ttSc)
+  if (IsB2tt(fOptions.kind))
     js << ",\n  \"b2tt_slope_ns_per_tick\": " << fB2ttConfig.slopeNsPerTick << ",\n  \"b2tt_records\": " << fB2ttConfig.records
        << ",\n  \"b2tt_sc_gate_ns\": [" << fB2ttConfig.gateLoNs << ", " << fB2ttConfig.gateHiNs << "],\n  \"b2tt_reset_gap_s\": "
        << fB2ttConfig.resetGapNs * 1e-9 << ",\n  \"b2tt_reset_per_spill\": " << (fB2ttConfig.resetPerSpill ? "true" : "false")
@@ -308,13 +377,13 @@ std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::strin
        << ",\n  \"b2tt_warmup_frames\": " << c.b2ttWarmupFrames << ",\n  \"b2tt_pass\": " << c.b2ttPass
        << ",\n  \"b2tt_trigger_records\": " << c.b2ttRecords << ",\n  \"b2tt_predicted\": " << c.b2ttPredicted
        << ",\n  \"b2tt_coincidences\": " << c.b2ttCoincidences << ",\n  \"b2tt_resets\": " << fB2tt.Resets();
-  if (fOptions.kind == FilterKind::kScMrpc || fOptions.kind == FilterKind::kScMrpcPairs || fOptions.kind == FilterKind::kB2ttSc)
+  if (fOptions.kind == FilterKind::kScMrpc || fOptions.kind == FilterKind::kScMrpcPairs || IsB2tt(fOptions.kind))
     js << ",\n  \"sc_pair_window_ns\": " << fScMrpcConfig.scPairNs << ",\n  \"mrpc_pair_window_ns\": "
        << fScMrpcConfig.mrpcPairNs << ",\n  \"sc_mrpc_window_ns\": [" << fScMrpcConfig.coincidenceLoNs << ", "
        << fScMrpcConfig.coincidenceHiNs << "],\n  \"tdc_lsb_ns\": " << fScMrpcConfig.tdcLsbNs
        << ",\n  \"b2tt_data_type\": " << fScMrpcConfig.b2ttDataType << ",\n  \"sc_counters\": " << fScMrpc.ScCounters()
        << ",\n  \"mrpc_counters\": " << fScMrpc.MrpcCounters() << ",\n  \"sc_mrpc_channels\": " << fScMrpc.ChannelsUsed();
-  if (fOptions.kind == FilterKind::kScMrpcPairs || fOptions.kind == FilterKind::kB2ttSc)
+  if (fOptions.kind == FilterKind::kScMrpcPairs || IsB2tt(fOptions.kind))
     js << ",\n  \"pruned_frames\": " << c.prunedFrames << ",\n  \"pruned_leading_kept\": " << c.pruned.leadingKept
        << ",\n  \"pruned_leading_dropped\": " << c.pruned.leadingDropped << ",\n  \"pruned_trailing_kept\": "
        << c.pruned.trailingKept << ",\n  \"pruned_trailing_dropped\": " << c.pruned.trailingDropped;

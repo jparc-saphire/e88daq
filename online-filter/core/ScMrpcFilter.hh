@@ -28,6 +28,7 @@ struct ScMrpcConfig {
   double coincidenceHiNs = 0;
   double tdcLsbNs = 0;          // HR-TDC LSB [ns]; required (> 0)
   int b2ttDataType = -1;        // 6-bit type of B2TT records (their payload words are not read as TDC words); -1: none
+  double allScPairNs = 0;      // positive: retain every eligible SC and MRPC edge in Prune only
 };
 
 struct ScMrpcResult {

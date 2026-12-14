@@ -293,6 +293,7 @@
                         <option value="sc-mrpc">SC and MRPC coincidence (SC-OR x MRPC-OR) + prescale</option>
                         <option value="sc-mrpc-pairs">SC and MRPC coincidence, unpaired SC/MRPC hits removed + prescale</option>
                         <option value="b2tt-sc">SC in the E16 trigger gate from B2TT (sc-mrpc-pairs until calibrated) + prescale</option>
+                        <option value="b2tt-sc-qa">B2TT SC, all compatible pairs + timing + hashed whole frames</option>
                         <option value="e16-sc">SC and E16 trigger accept (HR-TDC) coincidence + prescale</option>
                         <option value="trigger">E88 trigger (PS OR A or B) + prescale</option>
                         <option value="prescale">prescale only</option>
@@ -641,7 +642,7 @@
                 });
         }
 
-        const FILTER_NAMES = {'sc': 'SC coincidence + prescale', 'sc-mrpc': 'SC x MRPC coincidence + prescale', 'sc-mrpc-pairs': 'SC x MRPC coincidence, unpaired hits removed + prescale', 'b2tt-sc': 'SC in the B2TT E16 trigger gate + prescale', 'e16-sc': 'SC x E16 accept + prescale', 'trigger': 'E88 trigger + prescale', 'prescale': 'prescale only', 'off': 'off'};
+        const FILTER_NAMES = {'sc': 'SC coincidence + prescale', 'sc-mrpc': 'SC x MRPC coincidence + prescale', 'sc-mrpc-pairs': 'SC x MRPC coincidence, unpaired hits removed + prescale', 'b2tt-sc-qa': 'B2TT SC, all pairs + timing + hashed sample', 'b2tt-sc': 'SC in the B2TT E16 trigger gate + prescale', 'e16-sc': 'SC x E16 accept + prescale', 'trigger': 'E88 trigger + prescale', 'prescale': 'prescale only', 'off': 'off'};
         let latestFilter = null, latestComment = null;
 
         function FilterText(kind, prescale) { return (FILTER_NAMES[kind] || kind) + (kind === 'off' ? '' : ', 1 of ' + prescale); }

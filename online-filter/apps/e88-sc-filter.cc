@@ -34,7 +34,8 @@ namespace {
 void Usage() {
   std::cerr <<
       "usage: " E88_FILTER_NAME " --input RUN.dat --output OUT.dat --prescale N [options]\n"
-      "  --kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|trigger|prescale\n"
+      "  --kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|trigger|prescale\n"
+      "                          b2tt-sc-qa: all compatible pairs, hashed whole frames (1/N), timing for every TF\n"
       "                          b2tt-sc: an SC pair in the gate around the time of an E16 physics trigger predicted from its\n"
       "                          B2TT record; until the calibration is ready, as sc-mrpc-pairs; and prescale\n"
       "                          e16-sc: an SC pair (SC-OR) whose time minus the time of an E16 trigger accept edge (TRIG\n"
@@ -48,7 +49,7 @@ void Usage() {
       "                          (default " E88_FILTER_DEFAULT_KIND ")\n"
       "  --input FILE            FileSink file to read\n"
       "  --output FILE           filtered FileSink file to write (must not exist)\n"
-      "  --prescale N            keep every N-th time frame regardless of its content (required, N >= 1)\n"
+      "  --prescale N            keep 1/N by position or by hash for b2tt-sc-qa (required, N >= 1)\n"
       "  --prescale-offset K     which of the N (0 <= K < N, default 0)\n"
       "  --param INDEX           e88param index; selects the files by run number\n"
       "  --detector-def FILE     detector definition (overrides the index)\n"
@@ -104,7 +105,7 @@ int main(int argc, char** argv) {
     };
     if (a == "--kind") {
       if (!e88filter::ParseKind(value(), options.kind)) {
-        std::cerr << E88_FILTER_NAME ": --kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, trigger or prescale\n";
+        std::cerr << E88_FILTER_NAME ": --kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, b2tt-sc-qa, trigger or prescale\n";
         return 2;
       }
     }
@@ -171,6 +172,11 @@ int main(int argc, char** argv) {
   }
   if (marksPath.empty()) marksPath = output + ".marks.tsv";
   if (summaryPath.empty()) summaryPath = output + ".summary.json";
+  if (options.kind == e88filter::FilterKind::kB2ttScQa &&
+      (output == marksPath + ".timing.bin" || summaryPath == marksPath + ".timing.bin")) {
+    std::cerr << E88_FILTER_NAME ": timing path conflicts with another output\n";
+    return 2;
+  }
   for (const auto& p : {output, marksPath, summaryPath}) {
     if (Exists(p)) {
       std::cerr << E88_FILTER_NAME ": " << p << " exists; outputs are never overwritten\n";
@@ -247,7 +253,13 @@ int main(int argc, char** argv) {
   const std::string summary = filter.End({{"input", e88filter::JsonString(input)},
                                           {"output", e88filter::JsonString(output)},
                                           {"complete", complete ? "true" : "false"}});
-  std::ofstream(summaryPath) << summary;
+  std::ofstream report(summaryPath);
+  report << summary;
+  report.close();
+  if (!report || filter.WriteFailed()) {
+    std::cerr << E88_FILTER_NAME ": failed to write marks, timing or summary\n";
+    return 1;
+  }
   std::cout << summary;
   return 0;
 }

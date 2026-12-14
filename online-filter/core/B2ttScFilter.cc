@@ -161,7 +161,8 @@ void B2ttScFilter::MakeScPairs(const nda::format::TimeFrameView& tf, std::uint32
   std::sort(fScPairs.begin(), fScPairs.end());
 }
 
-B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf) {
+B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf, std::vector<std::uint64_t>* triggerWords) {
+  if (triggerWords) triggerWords->clear();
   B2ttScResult result;
   result.readyAtStart = Ready();
   fBases.clear();
@@ -186,8 +187,10 @@ B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf) {
         if (!words.empty() && words.size() == want) {
           nda::e88::B2ttRecord r;
           if (nda::e88::DecodeB2ttRecord(words.data(), words.size(), r) && r.recordType == nda::e88::B2ttRecord::kTrigger &&
-              r.formatVersion == 2 && r.timeValid && r.triggerType == fConfig.triggerType)
+              r.formatVersion == 2 && r.timeValid && r.triggerType == fConfig.triggerType) {
             recs.push_back(Rec{r.frameNumber, r.heartbeatCount, r.timestamp, r.spillId});
+            if (triggerWords) triggerWords->insert(triggerWords->end(), words.begin(), words.end());
+          }
           words.clear();
         }
       });

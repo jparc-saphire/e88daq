@@ -19,6 +19,8 @@ class RunSettingsTests(unittest.TestCase):
             self.assertEqual(m.read(p), {'kind': 'sc-mrpc-pairs', 'prescale': 30})
             m.write(p, 'e16-sc', 40)
             self.assertEqual(m.read(p), {'kind': 'e16-sc', 'prescale': 40})
+            m.write(p, 'b2tt-sc-qa', 100)
+            self.assertEqual(m.read(p), {'kind': 'b2tt-sc-qa', 'prescale': 100})
             m.write(p, 'b2tt-sc', 40)
             self.assertEqual(m.read(p), {'kind': 'b2tt-sc', 'prescale': 40})
             m.write(p, 'trigger', 20)
