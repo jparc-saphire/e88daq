@@ -36,7 +36,7 @@ hul/trigger/trgctl.py leaves its last-<kind>.json.
 The TimeFrameBuilder debug lines of incomplete time frames ('#D Output incomplete TF', '#D TFB Fail.') are counted and left out of
 TimeFrameBuilder.log in every run.
 """
-import argparse,json,math,os,re,resource,shlex,signal,socket,subprocess,threading,time,sys
+import argparse,json,math,os,re,resource,secrets,shlex,signal,socket,subprocess,threading,time,sys
 from pathlib import Path
 import yaml
 ROOT=Path(__file__).resolve().parents[2]
@@ -183,6 +183,15 @@ def filter_window_args(sc_pair,mrpc_pair,sc_mrpc,e16_sc=None,b2tt_gate=None,b2tt
         if not b2tt_records>=1:raise ValueError('--filter-b2tt-records must be >= 1')
         out+=[f'--b2tt-records={int(b2tt_records)}']
     return out
+
+def stop_children(procs):
+    # Only Popen objects created by this process; no process-name signalling.
+    for key,proc in reversed(list(procs.items())):
+        if proc.poll() is None:
+            proc.terminate()
+            try:proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:proc.kill();proc.wait()
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -486,12 +495,7 @@ def main():
         elif hbf_attempted and not hbf_off_attempted:
             try:hbf_off_attempted=True;hbf('off')
             except Exception as exc:report['hbf_restore_error']=str(exc)
-        # Only Popen objects created by this process; no process-name signalling.
-        for key,proc in reversed(list(procs.items())):
-            if proc.poll() is None:
-                proc.terminate()
-                try:proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:proc.kill();proc.wait()
+        stop_children(procs)
         for relay in relays.values():relay.join(timeout=10)
         for log in logs.values():log.close()
         report['final_exit_codes']={k:p.returncode for k,p in procs.items()}
@@ -521,6 +525,11 @@ def run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_pre
     # The controller page of this repository (nestdaq/webctl): state colours, whether data is saved, filter settings.
     if (ROOT/'nestdaq/webctl/daq-webctl.html').is_file():command+=['--doc-root',ROOT/'nestdaq/webctl']
     for k,v in hooks.items():command+=[k,v]
+    # The session page can request cleanup even when FairMQ cannot deliver END.
+    # Never accept a PID, a process group or a device name from the browser.
+    end_id=secrets.token_hex(16)
+    end_request=a.output/f'force-end-{end_id}.request'
+    (a.output/'force-end.id').write_text(end_id)
     launch('webctl',command)
     # daq-webctl terminates when a browser drops its WebSocket abruptly (unhandled "Broken pipe").
     # It keeps no state of its own (the devices and Redis do), so it is restarted, a bounded number of times.
@@ -532,6 +541,8 @@ def run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_pre
         last=0
         # The session ends when the DAQ devices have exited; an optional device left over is stopped by the caller.
         while any(procs[k].poll() is None for k in devices if k not in optional):
+            if end_request.is_file():
+                raise KeyboardInterrupt('Force end requested from controller')
             if procs['webctl'].poll() is not None:
                 restarts.append({'time':time.time(),'returncode':procs['webctl'].returncode})
                 report['webctl_restarts']=restarts

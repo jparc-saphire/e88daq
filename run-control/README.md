@@ -202,6 +202,24 @@ The lock covers board inspection, mezzanine surveys and preparation; a busy lock
 It is released before the DAQ session starts. Pass the same option to mznctl and use `flock -n <file>` around vendor
 utilities. Existing session launchers must be configured to pass the option before enabling concurrent monitoring.
 
+### Ending a stuck session
+
+Use STOP and normal END PROCESS when possible. If a missing or stalled device
+prevents shutdown, check **Force** next to **END PROCESS**, then press
+**FORCE END PROCESS** and confirm. This interrupts the entire session,
+including unselected devices, and may leave incomplete files. The checkbox
+starts unchecked. Canceling clears it. No command is sent on cancellation.
+
+The controller posts to `session/force-end` through the session proxy.
+The server accepts only the current launcher's identifier from `recording.json`.
+The launcher checks its own request file in the session's timeframe directory
+and enters the same cleanup as an interrupted session. It attempts to turn off
+HBF, sends TERM to its remaining children, and uses KILL for each child that
+does not exit within five seconds. Cleanup can take longer than five seconds.
+Wait for the session page to show that the session has ended. If the launcher
+itself is unresponsive, the request cannot complete. Check the session log.
+The session server, launcher and controller must all support this feature.
+
 ### Auto sync mode (E16)
 
 Set `E16_STATUS_FILE` in the session server configuration to a trusted local

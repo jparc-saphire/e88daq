@@ -464,6 +464,25 @@ class Sessions:
             with open(self.base / 'sessions.jsonl', 'a') as f:
                 f.write(json.dumps({k: info[k] for k in ('run_number', 'out', 'started', 'command', 'no_file')}) + '\n')
 
+    @staticmethod
+    def end_id(state):
+        if not state.get('running') or not state.get('out'):
+            return None
+        try:
+            value = (Path(state['out']) / 'timeframe' / 'force-end.id').read_text()
+        except OSError:
+            return None
+        return value if re.fullmatch('[0-9a-f]{32}', value) else None
+
+    def force_end(self, candidate):
+        with self.lock:
+            state = self.state()
+            if not candidate or candidate != self.end_id(state):
+                raise ValueError('Session changed or unavailable. Reload the controller.')
+            # The owning launcher checks only its own request, even after a restart.
+            request = Path(state['out']) / 'timeframe' / f'force-end-{candidate}.request'
+            request.touch(exist_ok=False)
+
     def recording(self):
         """Whether the running session writes run files, and the run file its FileSink writes now.
 
@@ -472,6 +491,10 @@ class Sessions:
         FileSink's next write then waits for the server (seconds when the server is busy), which stops the data flow."""
         s = self.state()
         info = {'session_running': bool(s.get('running')), 'no_file': bool(s.get('no_file'))}
+        end_id = self.end_id(s)
+        if end_id:
+            info['end_id'] = end_id
+            info['ending'] = (Path(s['out']) / 'timeframe' / f'force-end-{end_id}.request').is_file()
         if not info['session_running'] or info['no_file']:
             return info
         path = Path(s.get('out') or '.') / 'timeframe' / 'FileSink.log'
@@ -758,13 +781,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ('/start', '/prepare', '/reconfig', '/run-settings', '/run-comment', '/auto-sync'):
+        if path not in ('/start', '/prepare', '/reconfig', '/run-settings', '/run-comment', '/auto-sync', '/force-end'):
             return self.send(404, 'not found', 'text/plain')
         # Only accept requests from these pages (same host), not from other sites.
         origin = self.headers.get('Origin') or self.headers.get('Referer') or ''
         host = self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or ''
         if urllib.parse.urlsplit(origin).netloc != host:
-            if path in ('/run-settings', '/run-comment', '/auto-sync'):
+            if path in ('/run-settings', '/run-comment', '/auto-sync', '/force-end'):
                 return self.send(403, json.dumps({'error': 'the request did not come from this page'}), 'application/json')
             return self.send(403, render(self.sessions, 'Refused: the request did not come from this page.'))
         if path in ('/prepare', '/reconfig'):
@@ -776,6 +799,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(303, '', headers=[('Location', './')])
         length = int(self.headers.get('Content-Length') or 0)
         form = urllib.parse.parse_qs(self.rfile.read(min(length, 4096)).decode(), keep_blank_values=True)
+        if path == '/force-end':
+            if not host or self.headers.get('X-Confirm-Force-End') != 'yes':
+                return self.send(403, json.dumps({'error': 'Confirmation required'}), 'application/json')
+            try:
+                self.sessions.force_end(form.get('end_id', [''])[0])
+            except FileExistsError:
+                pass  # A second click for this session is harmless.
+            except (OSError, ValueError) as exc:
+                return self.send(409, json.dumps({'error': str(exc)}), 'application/json')
+            return self.send(202, json.dumps({'ending': True}), 'application/json')
         if path == '/auto-sync':
             started = time.monotonic()
             result = self.sessions.sync.poll(form.get('token', [''])[0])
