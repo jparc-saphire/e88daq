@@ -37,6 +37,7 @@ import html
 import json
 import os
 import re
+import secrets
 import shlex
 import socket
 import stat
@@ -260,8 +261,13 @@ class AutoSync:
             except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError, redis_lite.RedisError):
                 return {'error': 'Missing, stale or invalid E16 status'}
             fresh = now >= self.until
+            # Keep the generation across short gaps only for the same controller.
+            # A takeover or server restart must invalidate even a lost response.
+            if token != self.owner:
+                self.generation = secrets.token_hex(16)
             self.owner, self.until = token, now + 5
-            return {'state': state, 'run': run, 'fresh': fresh, 'start': data.get('start') if source != 'file' else None}
+            return {'state': state, 'run': run, 'fresh': fresh, 'generation': self.generation,
+                    'start': data.get('start') if source != 'file' else None}
 
 
 class Sessions:

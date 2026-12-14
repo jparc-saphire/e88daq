@@ -222,8 +222,15 @@ STOPPED sample was missed. With start times, both fields must change to confirm
 the new run. The controller waits for E88 READY and checks the latest E16
 state before starting again. A STOP observed during startup is retained.
 A missing or invalid sample suspends commands for up to three seconds from
-the last valid poll. Continued failure or loss of the polling lease disarms
-tracking. An armed page retries a timed-out two-second status request once
+the last valid poll. Continued failure disarms tracking. After a five-second polling gap
+or lease expiry, the page holds commands while confirming the same E16 state,
+run and start time, E88 state and latest run number, and controller ownership.
+Recovery requires two matching polls, a new E88 summary between them and less
+than 15 seconds since the last valid poll. The confirmation must arrive within
+five seconds. Neither poll sends commands. A changed run, pending transition,
+unknown E88 run number, takeover or server restart prevents recovery.
+Update the session server and reload the controller page to enable recovery.
+An older server lacks the ownership identifier and cannot confirm a gap. An armed page retries a timed-out two-second status request once
 if the last valid poll was less than four seconds ago. No transition is
 retried. A response after a five-second gap cannot trigger a command.
 Timeout details show the attempt, browser request stage, elapsed time, last valid
