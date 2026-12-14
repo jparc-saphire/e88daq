@@ -899,18 +899,52 @@
             const mode = UpdateTransitionButtons();
             const running = sample.state === 'RUNNING';
             syncNote.textContent = 'E16 run ' + sample.run + ' ' + sample.state;
+            const gap = now - client.validAt;
+            const stable = running === client.active && mode.allowed.includes(running ? 'STOP' : 'RUN');
+            const knownRun = Number.isSafeInteger(latestRunNumber) && latestRunNumber >= 0;
+            if (client.last && sample.generation !== client.generation)
+                throw Error('E16 controller changed or session server restarted');
+            if (client.last && (client.recovering || gap >= 5000 || sample.fresh)) {
+                // Never replay an edge across an observation gap. Both DAQs must
+                // still match the last settled pair, including their own run IDs.
+                const previous = client.settled;
+                if (gap < 0 || gap >= 15000 || !client.generation || !previous ||
+                    client.pending || client.needStop || !stable || !knownRun ||
+                    latestRunNumber !== previous.e88 || sample.state !== previous.state ||
+                    sample.run !== previous.run || sample.start !== previous.start)
+                    throw Error('Cannot verify unchanged runs after E16 polling gap (' + gap + ' ms)');
+                if (!client.recovering) {
+                    client.recovering = { at: now, summary: summaryTime };
+                    syncNote.textContent = 'E16 polling gap ' + gap + ' ms. Checking both runs (no commands)';
+                    return;
+                }
+                if (sample.fresh || now - client.recovering.at >= 5000)
+                    throw Error('Polling interrupted during E16 recovery');
+                if (summaryTime <= client.recovering.summary) return;
+                client.recovering = null;
+                client.validAt = now;
+                syncNote.textContent += ' / tracking resumed';
+                return;
+            }
+            // A partially observed run boundary is not a recovery point.
+            client.settled = null;
+            function rememberPair() {
+                if (knownRun) client.settled = {e88: latestRunNumber, state: sample.state,
+                                                run: sample.run, start: sample.start};
+            }
             if (!client.last) {
                 // Adopt a manual run only once all selected devices report RUNNING.
                 if (!mode.allowed.includes(running ? 'STOP' : 'RUN'))
                     throw Error(running ? 'E16 is running. Wait for all E88 devices to be RUNNING'
                                         : 'E16 is stopped. Wait for all E88 devices to be READY');
+                client.generation = sample.generation;
+                rememberPair();
                 client.active = running;
                 if (running) syncNote.textContent += ' / following current E88 run';
                 client.last = sample;
                 client.validAt = now;
                 return;
             }
-            if (sample.fresh) throw Error('Polling interrupted');
             client.validAt = now;
 
             // Keep the identity of the run we are following through STOP and READY.
@@ -934,12 +968,13 @@
             if (client.active) {
                 if (!client.needStop) {
                     if (newNumber || newStart) syncNote.textContent += ' / waiting for E16 run boundary';
+                    else rememberPair();
                     return;
                 }
                 client.needStop = false;
                 client.active = false;
             } else {
-                if (!running) return;
+                if (!running) { rememberPair(); return; }
                 // Redis run number and start time may arrive in separate polls.
                 if (sample.start != null && !rollover) {
                     syncNote.textContent += ' / waiting for E16 run boundary';
@@ -973,8 +1008,6 @@
                     abort.abort();
                     throw Error('E16 status request timed out');
                 }
-                if (client.last && Date.now() - client.validAt >= 5000)
-                    throw Error('E16 polling gap reached 5 seconds');
                 FollowE16(client, sample);
                 setTimeout(() => PollSync(client), 1000);
             } catch (error) {

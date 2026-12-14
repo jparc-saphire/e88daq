@@ -22,6 +22,16 @@ class SyncTests(unittest.TestCase):
             self.assertTrue(sync.poll(token)['fresh'])
             self.assertFalse(sync.poll(token)['fresh'])
             self.assertIn('error', sync.poll('b' * 32))
+            generation = sync.poll(token)['generation']
+            sync.until = 0
+            renewed = sync.poll(token)
+            self.assertTrue(renewed['fresh'])
+            self.assertEqual(renewed['generation'], generation)
+            sync.until = 0
+            other = sync.poll('b' * 32)['generation']
+            self.assertNotEqual(other, generation)
+            sync.until = 0
+            self.assertNotIn(sync.poll(token)['generation'], (generation, other))
             os.utime(path, (1, 1))
             self.assertIn('error', sync.poll(token))
 
@@ -31,7 +41,9 @@ class SyncTests(unittest.TestCase):
         follow = page[page.index('function FollowE16'):page.index('async function PollSync')]
         subprocess.run(['gjs', '-c', follow + """
 const socket = {readyState: 1}, WebSocket = {OPEN: 1}, socketClosed = false;
-const summaryTime = Date.now(), syncNote = {}, sent = [];
+let now = 100000, summaryTime = now, latestRunNumber = 42;
+Date.now = () => now;
+const syncNote = {}, sent = [];
 let client = {};
 const document = {getElementById: () => ({checked:true}), querySelector: s => s};
 function SelectedTexts() { return ['all']; }
@@ -117,6 +129,62 @@ check('STOP');
 allowed = ['RUN'];
 running(9, 'following');
 check('STOP,RUN');
+
+// Renew an expired lease without replaying a transition.
+const base = {state:'RUNNING', run:10, start:'ten', generation:'owner', fresh:false};
+function gap(age=5000, sample=base) {
+    client = {};
+    sent.length = 0;
+    latestRunNumber = 42;
+    allowed = [sample.state === 'RUNNING' ? 'STOP' : 'RUN'];
+    FollowE16(client, sample);
+    now += age;
+    summaryTime = now;
+}
+gap();
+FollowE16(client, {...base, fresh:true});
+if (!client.recovering) throw Error('expected hold');
+now += 1000;
+FollowE16(client, base);
+if (!client.recovering) throw Error('old E88 summary');
+summaryTime = ++now;
+FollowE16(client, base);
+if (client.recovering || client.validAt !== now) throw Error('failed recovery');
+check('');
+FollowE16(client, {...base, state:'STOPPED'});
+check('STOP');
+const stopped = {...base, state:'STOPPED'};
+gap(6000, stopped);
+FollowE16(client, stopped);
+summaryTime = now += 1000;
+FollowE16(client, stopped);
+check('');
+FollowE16(client, {...base, run:11, start:'eleven'});
+check('RUN');
+for (const change of [{run:11}, {start:'changed'}, {state:'STOPPED'}, {generation:'other'}]) {
+    gap();
+    reject(() => FollowE16(client, {...base, ...change}));
+    check('');
+}
+gap();
+FollowE16(client, base);
+latestRunNumber++;
+reject(() => FollowE16(client, base));
+gap();
+allowed = ['RUN'];
+reject(() => FollowE16(client, base));
+gap();
+client.pending = 'STOP';
+reject(() => FollowE16(client, base));
+gap(15000);
+reject(() => FollowE16(client, base));
+gap(5000, {...base, generation:undefined});
+reject(() => FollowE16(client, {...base, generation:undefined}));
+gap();
+FollowE16(client, base);
+summaryTime = now += 5000;
+reject(() => FollowE16(client, base));
+check('');
 """], check=True)
 
     @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
@@ -159,10 +227,6 @@ async function test() {
     syncClient = {};
     await PollSync(syncClient);
     check(!syncClient && reason.includes('initial') && reason.includes('visible, poll=7000'));
-    timeout = false;
-    syncClient = {last:{}, validAt:now-5000};
-    await PollSync(syncClient);
-    check(!syncClient && reason.includes('gap') && calls === 1);
     timeout = true;
     syncClient = {last:{}, validAt:now};
     await PollSync(syncClient);
@@ -219,7 +283,8 @@ loop.run('test');
         metrics[b'metrics:state-id'][field] = b'12'
         metrics[b'metrics:start_time'] = {field: b'new'}
         server.dbs[2][b'run_info:latest_run_number'] = b'42'
-        self.assertEqual(sync.poll(token), dict(state='RUNNING', run=42, start='new', fresh=False))
+        self.assertEqual(sync.poll(token), dict(state='RUNNING', run=42, start='new', fresh=False,
+                                                generation=sync.generation))
         del env['E16_HEARTBEAT_HASH']
         key = b'metrics:last-update-ns'
         for invalid in (b'bad', b'1', str(m.time.time_ns() + 10**10).encode(), str(int(m.time.time())).encode()):
