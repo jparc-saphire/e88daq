@@ -344,7 +344,11 @@
                 </div>
 
                 <div class="flex-row" style="margin-top:15px; border-top:1px solid #ddd; padding-top:10px;">
-                    <button class="btn-cmd btn-transition" data-command="END" onclick="PressTransition(this)">END PROCESS</button>
+                    <button class="btn-cmd btn-transition" data-command="END" id="end-process" onclick="EndSession(this)">END PROCESS</button>
+                    <label title="End this entire session if a device is stuck. Unsaved data may be lost.">
+                        <input id="force-end" type="checkbox" autocomplete="off" disabled> Force
+                    </label>
+                    <span id="force-status" role="status" style="color:var(--danger-color)"></span>
                 </div>
             </div>
 
@@ -631,6 +635,7 @@
                 .then(r => r.ok ? r.json() : null).catch(() => null)
                 .then(j => {
                     recording = j; UpdateRecording();
+                    ObserveSession(j);
                     // After END PROCESS: go to the session page, to start the next session, once this one has ended.
                     if (endPressed && j && !j.session_running) location.href = 'session/';
                 });
@@ -859,9 +864,69 @@
             return { allowed: [], cls: 'warn', text: 'Transition under way (' + uniq.join(', ') + ').' };
         }
 
+        const forceBox = document.getElementById('force-end');
+        const endButton = document.getElementById('end-process');
+        const forceStatus = document.getElementById('force-status');
+        let pageSession = null, forcePending = false;
+        forceBox.checked = false;
+        forceBox.onchange = () => {
+            forceStatus.textContent = forceBox.checked ? 'All devices in this session. Unsaved data may be lost.' : '';
+            UpdateTransitionButtons();
+        };
+
+        function ObserveSession(info) {
+            // Bind this page once. An old tab must never end a later session.
+            if (!pageSession && info && info.end_id) pageSession = info.end_id;
+            const current = info && pageSession && info.end_id === pageSession;
+            if (current && info.ending) {
+                if (syncClient) DisableSync('Session ending');
+                forcePending = endPressed = true;
+                forceStatus.textContent = 'Force requested. Waiting for session cleanup.';
+            }
+            forceBox.disabled = !current || forcePending;
+            UpdateTransitionButtons();
+        }
+
+        async function EndSession(button) {
+            if (forcePending) return;
+            if (!forceBox.checked) return PressTransition(button);
+            if (forceBox.disabled || !pageSession) return;
+            forceBox.checked = false;
+            forceStatus.textContent = '';
+            UpdateTransitionButtons();
+            if (!confirm('Force end the entire session, including unselected devices? ' +
+                         'This interrupts any active run and may leave incomplete files.')) return;
+            if (syncClient) DisableSync('Force end');
+            forcePending = true;
+            forceStatus.textContent = 'Requesting session cleanup…';
+            UpdateTransitionButtons();
+            try {
+                const response = await fetch('session/force-end', {
+                    method: 'POST', headers: {'X-Confirm-Force-End': 'yes'},
+                    body: new URLSearchParams({end_id: pageSession})
+                });
+                const result = await response.json();
+                if (!response.ok || !result.ending) throw Error(result.error || 'Request failed');
+                endPressed = true;
+                forceStatus.textContent = 'Force requested. Waiting for session cleanup.';
+            } catch (error) {
+                forcePending = false;
+                syncBox.disabled = false;
+                forceStatus.textContent = 'Check session status. ' + error.message;
+            }
+            UpdateTransitionButtons();
+        }
+
         function UpdateTransitionButtons() {
             const mode = TransitionMode();
             document.querySelectorAll('button.btn-transition').forEach(b => { b.disabled = !mode.allowed.includes(b.dataset.command); });
+            if (forceBox.checked) endButton.disabled = forceBox.disabled;
+            endButton.textContent = forceBox.checked ? 'FORCE END PROCESS' : 'END PROCESS';
+            endButton.classList.toggle('btn-stop', forceBox.checked);
+            if (forcePending) {
+                document.querySelectorAll('button.btn-transition').forEach(b => { b.disabled = true; });
+                forceBox.disabled = syncBox.disabled = true;
+            }
             const note = document.getElementById('transition-note');
             note.className = mode.cls;
             note.textContent = mode.text + (endPressed ? ' END PROCESS sent: the session page opens when the session has ended.' : '');
