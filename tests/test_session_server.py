@@ -21,6 +21,29 @@ class SessionCommandTests(unittest.TestCase):
     def test_substitution(self):
         self.assertEqual(m.session_command(self.T, 18, '/s/a b'), "exec python3 run-control/daqctl.py run --run-number 18 --out '/s/a b'")
 
+    def test_recording_modes(self):
+        for mode in ('main', 'filter', 'none'):
+            self.assertEqual(m.recording_mode({'recording': [mode]}), mode)
+        self.assertEqual(m.recording_mode({'no_file': ['1']}), 'none')
+        for bad in ({'recording': ['main', 'none']}, {'recording': ['unknown']},
+                    {'recording': ['filter'], 'no_file': ['1']}):
+            with self.assertRaises(ValueError):
+                m.recording_mode(bad)
+        for template in (self.T, self.T + ' {no_file} {filter_settings}'):
+            cmd = m.session_command(template, 18, '/o', filter_settings='off:1', filter_only=True)
+            self.assertEqual(cmd.split().count('--filter-only-qa'), 1)
+            self.assertNotIn('--initial-filter-settings', cmd)
+
+    def test_filter_only_form_submission(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+        body = b'run_number=18&proposed=18&recording=filter'
+        handler = Mock(path='/start', rfile=BytesIO(body),
+                       headers={'Content-Length': str(len(body)), 'Host': 'localhost', 'Origin': 'http://localhost'})
+        m.Handler.do_POST(handler)
+        handler.sessions.start.assert_called_once_with(18, True, 18, filter_only=True)
+        self.assertEqual(handler.send.call_args.args[0], 303)
+
     def test_no_file_appended(self):
         self.assertTrue(m.session_command(self.T, 18, '/s/x', True).endswith("--out /s/x --no-file"))
 
@@ -179,13 +202,13 @@ class ReconfigTests(unittest.TestCase):
 
 
 class ControllerApiTests(unittest.TestCase):
-    def session(self, d, no_file=False, with_settings=True):
+    def session(self, d, no_file=False, with_settings=True, filter_only=False):
         env = {'SESSION_OUT_BASE': f'{d}/out', 'SESSION_DATA_DIR': f'{d}/data', 'SESSION_WEBCTL': '127.0.0.1:1',
                'SESSION_COMMAND': 'sleep 30 # {filter_settings}'}
         pathlib.Path(f'{d}/data').mkdir()
         s = m.Sessions(env, None)
         with patch.object(m, 'busy_processes', return_value=[]), patch.object(m, 'listening', return_value=False):
-            s.start(18, no_file=no_file)
+            s.start(18, no_file=no_file, filter_only=filter_only)
         out = pathlib.Path(json.loads(s.current.read_text())['out'])
         (out / 'timeframe').mkdir(parents=True)
         if with_settings:
@@ -270,6 +293,31 @@ class ControllerApiTests(unittest.TestCase):
         now = time.mktime((2026, 12, 8, 0, 0, 30, 0, 0, -1))
         self.assertEqual(m.FileSinkProgress._unix('23', '59', '50', now), now - 40)
         self.assertEqual(m.FileSinkProgress._unix('00', '00', '20', now), now - 10)
+
+    def test_filter_only_recording(self):
+        with tempfile.TemporaryDirectory() as d:
+            s, out = self.session(d, filter_only=True)
+            try:
+                self.assertTrue(s.state()['no_file'])
+                self.assertTrue(s.get_settings()['filter_only'])
+                s.set_settings('b2tt-sc-qa', 100)
+                with self.assertRaises(ValueError):
+                    s.set_settings('off', 1)
+                self.assertEqual(s.get_settings()['kind'], 'b2tt-sc-qa')
+                self.assertEqual(s.recording()['active'], 0)
+                for i in range(1, 11):
+                    log = out / 'timeframe' / f'FilterSink{i}.log'
+                    log.write_text(f' new file opened : run000018_b2tt-sc-qa-w{i}.dat\n'
+                                   f'{self.stamp(time.time())}[INFO]  in[0]: in: 1 (1.5 MB)\n')
+                r = s.recording()
+                self.assertTrue(r['filter_only'])
+                self.assertEqual((r['opened'], r['active'], r['bytes'], r['run_number']), (10, 10, 15000000, 18))
+                with log.open('a') as f:
+                    f.write(' new file opened : run000019_b2tt-sc-qa-w10.dat\n')
+                self.assertTrue(s.recording()['mixed'])
+                self.assertIsNone(s.recording()['bytes'])
+            finally:
+                s.proc.kill(); s.proc.wait()
 
     def test_recording_no_file(self):
         with tempfile.TemporaryDirectory() as d:
@@ -486,7 +534,11 @@ class InheritedFilterSettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             s = NextRunNumberTests.sessions(d)
             self.assertIsNone(s.previous_filter_settings())
-            self.assertIn('as given by the session command', m.render(s))
+            page = m.render(s)
+            self.assertIn('as given by the session command', page)
+            self.assertEqual(page.count('name="recording"'), 3)
+            self.assertIn('value="main" checked', page)
+            self.assertIn('value="filter"', page)
             for name, rows in (('a', [{'time': 1, 'kind': 'sc', 'prescale': 100}]),
                                ('b', [{'time': 5, 'kind': 'scmrpc', 'prescale': 20}])):  # the first name of sc-mrpc
                 pathlib.Path(d, 'out', name).mkdir(parents=True)

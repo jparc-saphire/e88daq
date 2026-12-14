@@ -447,6 +447,36 @@ class WebctlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(m,'inspect') as inspect, patch.object(m,'capture_with_receiver_output') as capture:
             rc=m.main(SETUP+['run','--reader','/r','--writer','/w','--set-hbfstate','/h','--out',d+'/run','--builder','separate-stf','--analyzer-http','127.0.0.1:18090'])
             self.assertEqual(rc,2);inspect.assert_not_called();capture.assert_not_called()
+    def test_filter_only_outcome(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            (out / 'timeframe').mkdir()
+            self.assertEqual(m.filter_only_outcome(out, 2, 1)['result'], 'NO_DATA')
+            summaries = {'first': {'bytes_out': 1}, 'second': {'bytes_out': 2}}
+            for fail, expected in ((0, 'FILTER_ONLY'), (1, 'FILTER_INCOMPLETE')):
+                summaries['second']['send_failed'] = fail
+                (out / 'timeframe/report.json').write_text(json.dumps({'side_filter_summaries': summaries}))
+                self.assertEqual(m.filter_only_outcome(out, 2, 1)['result'], expected)
+                self.assertEqual(m.filter_only_outcome(out, 2, 2)['result'], 'FILTER_INCOMPLETE')
+
+    def test_filter_only_qa_preset(self):
+        with tempfile.NamedTemporaryFile() as index:
+            cmd = self.run_with(['--filter-only-qa', '--e88-param', index.name,
+                                 '--initial-filter-settings', 'off:1', '--prescale-filter', '5',
+                                 '--filter-b2tt-sc-gate=-1250,-950'])
+        for flag in ('--no-file', '--filter-without-file', '--filter-b2tt-sc-gate=-1500,-950',
+                     '--filter-b2tt-slope=8.0003242', '--filter-b2tt-records=500'):
+            self.assertIn(flag, cmd)
+        for flag, value in [('--filter-kind', 'b2tt-sc-qa'), ('--sc-filter-prescale', '100'), ('--filter-workers', '10')]:
+            self.assertEqual(cmd[cmd.index(flag)+1], value)
+        self.assertNotIn('--initial-filter-settings', cmd)
+        self.assertNotIn('--prescale-filter', cmd)
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'inspect') as inspect:
+            rc = m.main(SETUP + ['run', '--reader', '/r', '--filter-only-qa', '--out', d+'/run'])
+            self.assertEqual(rc, 2)
+            inspect.assert_not_called()
+            self.assertIn('--e88-param', json.loads(pathlib.Path(d, 'run/report.json').read_text())['error'])
+
     def test_no_file_passed_to_timeframe_chain(self):
         cmd=self.run_with(['--webctl','127.0.0.1:8080','--no-file','--analyzer-http','127.0.0.1:18090','--sc-filter-prescale','100','--e88-param','/p/index.txt'])
         self.assertIn('--no-file',cmd);self.assertIn('--analyzer-http',cmd)

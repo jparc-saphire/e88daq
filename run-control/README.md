@@ -84,8 +84,14 @@ wrappers that take the shared board-access lock.
   and see [the chain documentation](../nestdaq/README.md) for sampling limits and setup.
 - `run --no-file` omits the main FileSink. Filters are skipped unless requested with `--filter-without-file`.
 - `session-server.py` serves a small page (loopback only, behind the password-protected proxy of the experiment portal) that
-  starts such a `--webctl` session with an explicit run number and shows the result of the last one. A checkbox starts the
-  session with `--no-file`. For the controller page of the running session it also answers `recording.json` (whether the session
+  starts such a `--webctl` session with an explicit run number and shows the result of the last one. Choose the recording mode before starting a session.
+  **Save main file** is the default and retains the normal filter settings. **Filter only** passes `--filter-only-qa`
+  to daqctl. It requires an existing `--e88-param` index in the session command and starts `b2tt-sc-qa`
+  with 10 workers, prescale 100, slope 8.0003242, 500 records, a gate of [−1500, −950] ns and decision windows
+  of 10 ns (SC), 16 ns (MRPC) and [−5, 20] ns (warm-up). This overrides any previous filter selection or windows.
+  The controller shows the total received by the filter sinks and their activity over the last ten seconds.
+  The filter can be adjusted between runs, but cannot be turned off in this mode. **Do not write data files**
+  skips both outputs. End the session before changing the recording mode. For the controller page of the running session it also answers `recording.json` (whether the session
   saves data, and the run file the FileSink writes now with the bytes it received and the seconds since data last arrived, read
   from the session's `FileSink.log`; the run file itself is not looked at while it is written, because on a network file system a
   stat of a file being written makes the client write it out and the FileSink's next write then waits for the server), `run-settings.json` / `run-settings` (the side-output filter for the next RUN;
@@ -120,7 +126,7 @@ wrappers that take the shared board-access lock.
 there, or (with `--webctl`) RUN was pressed at least once (`runs_started`; if the run number was changed in the page, the file
 has another name and `note` says so). Check the data with `../tools/` before trusting it. `NO_DATA` means the session ended
 without data: no RUN was pressed in the web controller, or a fixed capture wrote no file. `data_file_exists` and
-`data_file_bytes` are recorded in both cases. `NO_FILE` is the result of a `--no-file` session (with `runs_started`).
+`data_file_bytes` are recorded in both cases. Filter-only sessions report FILTER_ONLY, FILTER_INCOMPLETE or NO_DATA based on worker summaries, without verifying file contents. NO_FILE is the result of a `--no-file` session (with `runs_started`).
 
 ## Release check
 

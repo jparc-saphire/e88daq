@@ -8,7 +8,7 @@ other board-touching process is running and that the run file does not exist yet
 
 Configuration (a bash file, see config/session.env.example):
   SESSION_COMMAND   command run through bash; {run_number} and {out} are substituted. When the page asks for
-                    no data file, {no_file} becomes --no-file (without {no_file}, --no-file is appended)
+                    no data file, {no_file} becomes --no-file. Filter only uses --filter-only-qa. Missing flags are appended.
   SESSION_OUT_BASE  directory for one evidence directory per session
   SESSION_DATA_DIR  directory of runXXXXXX.dat files
   SESSION_WEBCTL    host:port where the session's daq-webctl listens
@@ -194,11 +194,23 @@ def listening(hostport):
         return False
 
 
-def session_command(template, run_number, out, no_file=False, filter_settings=None):
-    """{run_number}, {out}, {no_file} and {filter_settings} are filled in. Without the placeholders, --no-file and
+def recording_mode(form):
+    if 'recording' not in form:  # previously served forms used a checkbox
+        return 'none' if form.get('no_file') == ['1'] else 'main'
+    modes = form['recording']
+    if 'no_file' in form or len(modes) != 1 or modes[0] not in ('main', 'filter', 'none'):
+        raise ValueError('select one recording mode')
+    return modes[0]
+
+
+def session_command(template, run_number, out, no_file=False, filter_settings=None, filter_only=False):
+    """{run_number}, {out}, {no_file} and {filter_settings} are filled in. Without the placeholders, the mode flag and
     --initial-filter-settings (the filter settings of the previous session, 'KIND:N') are appended."""
     command = template.replace('{run_number}', str(run_number)).replace('{out}', shlex.quote(str(out)))
-    flags = {'{no_file}': '--no-file' if no_file else '',
+    if filter_only:
+        no_file = True
+    mode = '--filter-only-qa' if filter_only else '--no-file' if no_file else ''
+    flags = {'{no_file}': mode,
              '{filter_settings}': f'--initial-filter-settings {shlex.quote(filter_settings)}' if filter_settings and not no_file else ''}
     for placeholder, flag in flags.items():
         if placeholder in command:
@@ -283,6 +295,7 @@ class Sessions:
         self.prepare_file = self.base / 'prepare.json'
         self.job_files = {'prepare': self.prepare_file, 'reconfig': self.base / 'reconfig.json'}
         self.recording_lock = threading.Lock()
+        self.filter_logs = {}
         self.recording_log = None     # FileSinkProgress of the running session's FileSink log
 
     def state(self):
@@ -431,7 +444,9 @@ class Sessions:
             return None
         return f'{kind}:{prescale}'
 
-    def start(self, run_number, no_file=False, proposed=None):
+    def start(self, run_number, no_file=False, proposed=None, filter_only=False):
+        if filter_only:
+            no_file = True
         with self.lock:
             if proposed is not None and run_number == proposed and self.next_run_number() != proposed:
                 raise ValueError(f'run {proposed} was proposed but the latest used run number changed (now propose '
@@ -451,18 +466,18 @@ class Sessions:
             if busy:
                 raise ValueError('other DAQ or board processes are running: ' + '; '.join(busy))
             out = self.base / time.strftime(f'%Y%m%d-%H%M%S-run{run_number:06d}')
-            settings = self.previous_filter_settings()
-            command = session_command(self.env['SESSION_COMMAND'], run_number, out, no_file, settings)
+            settings = None if no_file else self.previous_filter_settings()
+            command = session_command(self.env['SESSION_COMMAND'], run_number, out, no_file, settings, filter_only)
             log = open(self.base / f'{out.name}.log', 'w')
             self.proc = subprocess.Popen(['bash', '-c', command], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                          start_new_session=True, env={**os.environ, **self.env})
             info = {'pid': self.proc.pid, 'run_number': run_number, 'out': str(out), 'log': log.name,
                     'command': command, 'started': time.time(), 'ended': None, 'no_file': no_file,
-                    'filter_settings': None if no_file else settings}
+                    'filter_only': filter_only, 'filter_settings': 'b2tt-sc-qa:100' if filter_only else settings}
             self.current.write_text(json.dumps(info))
             threading.Thread(target=self._watch, args=(self.proc, log, self.current), daemon=True).start()
             with open(self.base / 'sessions.jsonl', 'a') as f:
-                f.write(json.dumps({k: info[k] for k in ('run_number', 'out', 'started', 'command', 'no_file')}) + '\n')
+                f.write(json.dumps({k: info[k] for k in ('run_number', 'out', 'started', 'command', 'no_file', 'filter_only')}) + '\n')
 
     @staticmethod
     def end_id(state):
@@ -495,6 +510,25 @@ class Sessions:
         if end_id:
             info['end_id'] = end_id
             info['ending'] = (Path(s['out']) / 'timeframe' / f'force-end-{end_id}.request').is_file()
+        if s.get('filter_only'):
+            info['filter_only'] = True
+            if info['session_running']:
+                # Use only the local log files. Do not stat the data files during a run.
+                directory = Path(s['out']) / 'timeframe'
+                with self.recording_lock:
+                    paths = [directory / f'FilterSink{i}.log' for i in range(1, 11)]
+                    self.filter_logs = {p: self.filter_logs.get(p) or FileSinkProgress(p) for p in paths}
+                    sinks = [log.update() for log in self.filter_logs.values()]
+                    runs = [re.fullmatch(r'run(\d{6})_.+\.dat', Path(log.file).name) if log.file else None for log in sinks]
+                    ids = {int(m.group(1)) for m in runs if m}
+                    now = time.time()
+                    active = sum(log.closed_bytes is None and log.last_data is not None and now - log.last_data <= 10
+                                 for log in sinks)
+                    info.update(workers=len(sinks), active=active, opened=sum(bool(m) for m in runs),
+                                mixed=len(ids) > 1, run_number=next(iter(ids)) if len(ids) == 1 else None,
+                                bytes=sum(log.closed_bytes if log.closed_bytes is not None else round(log.mb * 1e6)
+                                          for log in sinks) if len(ids) == 1 else None)
+            return info
         if not info['session_running'] or info['no_file']:
             return info
         path = Path(s.get('out') or '.') / 'timeframe' / 'FileSink.log'
@@ -524,6 +558,8 @@ class Sessions:
             s = self.state()
             if not s.get('running'):
                 reason = 'no session is running'
+            elif s.get('filter_only'):
+                reason = 'waiting for filter settings'
             elif s.get('no_file'):
                 reason = 'the side-output filters do not run in a session that writes no run files'
             else:
@@ -532,7 +568,10 @@ class Sessions:
         latest = latest_entry(self.base, 'run-settings.jsonl')
         latest = {k: latest[k] for k in ('time', 'kind', 'prescale') if k in latest} if latest else None
         try:
-            return {'available': True, **run_settings.read(path), 'latest': latest}
+            info = {'available': True, **run_settings.read(path), 'latest': latest}
+            if self.state().get('filter_only'):
+                info['filter_only'] = True
+            return info
         except (OSError, ValueError) as exc:
             return {'available': True, 'error': str(exc), 'latest': latest}
 
@@ -541,6 +580,8 @@ class Sessions:
             path = self.settings_path()
             if path is None:
                 raise ValueError('no running session with a side-output filter')
+            if self.state().get('filter_only') and kind == 'off':
+                raise ValueError('Filter only requires an active filter. Start a new session to disable recording.')
             run_settings.write(path, kind, prescale)
             with open(Path(self.state()['out']) / 'run-settings.jsonl', 'a') as f:
                 f.write(json.dumps({'time': time.time(), 'kind': kind, 'prescale': prescale}) + '\n')
@@ -597,6 +638,10 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:44rem;padding:0 1rem;color:#1a1a1a;background:#fff}}
 h1{{font-size:1.4rem}} .box{{border:1px solid #ccc;border-radius:6px;padding:1rem;margin:1rem 0}}
 .ok{{color:#176c2b}} .bad{{color:#a11}} .muted{{color:#666;font-size:.9rem}} code{{font-size:.85rem}}
+fieldset{{margin:1rem 0;border:1px solid #ccd7e2;border-radius:6px;padding:.5rem}}
+legend{{font-weight:600}} .mode{{display:block;padding:.65rem;border-radius:4px;cursor:pointer}}
+.mode:has(:checked){{background:#e8f2ff;outline:1px solid #3269a8}}
+.mode span{{display:block;margin:.25rem 0 0 1.65rem}}
 input[type=number]{{width:8rem;font-size:1rem}} button{{font-size:1rem;padding:.3rem 1rem}}
 </style></head><body>
 <h1>E88 DAQ session</h1>
@@ -646,7 +691,8 @@ def render_page(sessions, message=''):
     refresh = ''
     if s.get('running'):
         if s['controller_up']:
-            nofile = ' <b>No data file is written.</b>' if s.get('no_file') else ''
+            nofile = (' <b>Filter only. No main file.</b>' if s.get('filter_only') else
+                      ' <b>No data file is written.</b>' if s.get('no_file') else '')
             parts.append(f'<div class="box ok">Session running (run {s["run_number"]}).{nofile} '
                          f'<a href="../daq-webctl.html">Open the controller</a></div>')
         else:
@@ -657,7 +703,7 @@ def render_page(sessions, message=''):
         last = ''
         if s.get('report'):
             r = s['report']
-            cls = 'bad' if r.get('result') in ('FAIL_STOP', 'NO_DATA') else 'ok'
+            cls = 'bad' if r.get('result') in ('FAIL_STOP', 'NO_DATA', 'FILTER_INCOMPLETE') else 'ok'
             last = (f'<div class="box"><b>Last session</b> (run {s.get("run_number")}): '
                     f'<span class="{cls}">{esc(str(r.get("result")))}</span>'
                     f'{"<br>" + esc(str(r.get("error"))) if r.get("error") else ""}'
@@ -700,15 +746,22 @@ says "prepare required"). Boards that are READY are not touched.</span>{done}</f
         if previous:
             kind, _, factor = previous.partition(':')
             off = ' <b class="bad">The filter is off: no side-output file is written.</b>' if kind == 'off' else ''
-            settings_note = (f'<p class="muted">The side-output filter starts with the settings of the previous session: '
-                             f'<code>{esc(kind)}</code>, prescale <code>{esc(factor)}</code>. Change them in the controller.{off}</p>')
+            settings_note = (f'<span class="muted">Keep all frames. Previous filter settings: '
+                             f'<code>{esc(kind)}</code>, prescale <code>{esc(factor)}</code>. Change them in the controller.{off}</span>')
         else:
-            settings_note = '<p class="muted">The side-output filter starts as given by the session command.</p>'
+            settings_note = '<span class="muted">Keep every time frame. The filter starts as given by the session command.</span>'
         parts.append(f'''<form class="box" method="post" action="start">
 <label>Run number <input type="number" id="run_number" name="run_number" min="1" max="999999" required value="{proposed}"></label>
 <input type="hidden" id="proposed" name="proposed" value="{proposed}"> <span id="run-hint" class="muted"></span>
-<p><label><input type="checkbox" name="no_file" value="1"> Do not write data files (the online analyzer reads the data stream; no side-output filters)</label></p>
-{settings_note}
+<fieldset id="recording-mode"><legend>Recording mode</legend>
+<label class="mode"><input type="radio" name="recording" value="main" checked> <b>Save main file</b>
+{settings_note}</label>
+<label class="mode"><input type="radio" name="recording" value="filter"> <b>Filter only</b>
+<span class="muted">Start with b2tt-sc-qa, 10 workers, about 1% whole frames and timing records.</span>
+<span class="bad">No main file. Rejected hits cannot be recovered.</span></label>
+<label class="mode"><input type="radio" name="recording" value="none"> <b>Do not write data files</b>
+<span class="muted">Monitoring only. No main file or filter output.</span></label>
+</fieldset>
 <button type="submit">Start session</button></form>''')
         if sessions.reconfig_command():
             # Not part of the normal start: below the session form, so it is not pressed on the way.
@@ -836,8 +889,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             run_number = int(form.get('run_number', [''])[0])
             proposed = form.get('proposed', [''])[0]
-            self.sessions.start(run_number, form.get('no_file', [''])[0] == '1',
-                                int(proposed) if proposed.isdigit() else None)
+            mode = recording_mode(form)
+            self.sessions.start(run_number, mode != 'main', int(proposed) if proposed.isdigit() else None,
+                                filter_only=mode == 'filter')
         except (ValueError, OSError) as exc:
             return self.send(409, render(self.sessions, f'Not started: {exc}'))
         self.send(303, '', headers=[('Location', './')])
