@@ -195,6 +195,24 @@ def capture_with_receiver_output(reader, writer, receiver_ip, root_ip, command, 
             raise RuntimeError('Receiver control restoration mismatch; stop without retry')
 
 
+def filter_only_outcome(out, workers, runs):
+    """Check the chain report after STOP. No polling of open data files."""
+    path = out / 'timeframe' / 'report.json'
+    summaries = json.loads(path.read_text()).get('side_filter_summaries', {}) if path.exists() else {}
+    active = set()
+    incomplete = False
+    for name, summary in summaries.items():
+        if summary.get('error') or summary.get('unreadable') or summary.get('send_failed'):
+            incomplete = True
+        if summary.get('bytes_out', 0) > 0:
+            active.add(name)
+    if not active:
+        return {'result': 'NO_DATA', 'note': 'No filter output confirmed by worker summaries.'}
+    if incomplete or len(active) != workers * runs:
+        return {'result': 'FILTER_INCOMPLETE', 'note': 'Check missing, empty or failed filter outputs in the chain report.'}
+    return {'result': 'FILTER_ONLY', 'note': 'Filter workers reported output. No main file was requested.'}
+
+
 def capture_outcome(out, data_file, webctl, no_file=False):
     """Result of a timeframe run from what it left behind, not only from the process exit codes.
 
@@ -263,6 +281,7 @@ def main(argv=None):
     ap.add_argument('--filter-b2tt-records', type=int, metavar='N', help='timeframe run: B2TT records of the lower edge in each b2tt-sc filter device (default: b2tt_records of the E88 settings)')
     ap.add_argument('--initial-filter-settings', metavar='KIND:N', help='timeframe run: kind and prescale factor the side-output filter starts with (the settings of the previous session; session-server adds it); see run-timeframe-chain.py')
     ap.add_argument('--filter-workers', type=int, default=1, help='timeframe run: number of filter devices side by side, each with its own output files')
+    ap.add_argument('--filter-only-qa', action='store_true', help='start the filter-only QA preset with 10 workers and a 1 percent whole-frame sample')
     ap.add_argument('--filter-without-file', action='store_true', help='timeframe run, with --no-file: keep the side-output filter; its files are then the only output')
     ap.add_argument('--monitor-prescale', type=int, help='offer one in N frames to the live monitor (default 32)')
     ap.add_argument('--dqm-bind', metavar='IPV4:PORT', help='timeframe run, bind the sampled live output here for an online monitor on another host (see run-timeframe-chain.py)')
@@ -290,6 +309,20 @@ def main(argv=None):
         if args.action == 'run':
             # Before any board is touched: a production run must be reproducible from the repository.
             result['release'] = release_info.check(ROOT, allow_untagged=args.allow_untagged)
+        if args.filter_only_qa:
+            if args.action != 'run' or args.builder != 'timeframe':
+                raise ValueError('--filter-only-qa requires a timeframe run')
+            if not args.e88_param or not pathlib.Path(args.e88_param).is_file():
+                raise ValueError('Filter only needs --e88-param with an existing parameter index in SESSION_COMMAND')
+            # A previous session may have selected off or a narrower gate.
+            args.no_file = args.filter_without_file = True
+            args.prescale_filter = args.initial_filter_settings = None
+            args.filter_kind, args.sc_filter_prescale, args.filter_workers = 'b2tt-sc-qa', 100, 10
+            args.filter_sc_pair_window, args.filter_mrpc_pair_window = 10., 16.
+            args.filter_sc_mrpc_window = '-5,20'
+            args.filter_b2tt_sc_gate = '-1500,-950'
+            args.filter_b2tt_slope, args.filter_b2tt_records = 8.0003242, 500
+            result['filter_only'] = True
         if args.seconds <= 0:
             raise ValueError('seconds must be positive')
         if args.action in ('prepare', 'reconfig') and not args.initialize:
@@ -345,7 +378,7 @@ def main(argv=None):
         if args.sc_filter_prescale is not None:
             if args.sc_filter_prescale < 1 or not args.e88_param:
                 raise ValueError('--sc-filter-prescale needs N >= 1 and --e88-param')
-            result['side_filter'] = {'kind': 'sc', 'prescale': args.sc_filter_prescale, 'e88_param': args.e88_param}
+            result['side_filter'] = {'kind': args.filter_kind, 'prescale': args.sc_filter_prescale, 'e88_param': args.e88_param}
         if args.prescale_filter is not None:
             if args.prescale_filter < 1:
                 raise ValueError('--prescale-filter needs N >= 1')
@@ -492,6 +525,8 @@ def main(argv=None):
             result['result'] = 'READY'
         elif args.builder == 'timeframe':
             result.update(capture_outcome(out, data_file, args.webctl, args.no_file))
+            if args.filter_only_qa:
+                result.update(filter_only_outcome(out, args.filter_workers, result.get('runs_started', 1)))
         else:
             result['result'] = 'CAPTURE_COMPLETED_REQUIRES_DECODE'
     except Exception as exc:

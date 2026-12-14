@@ -233,6 +233,7 @@
         <div class="main-content">
 
             <div id="recording" class="unknown">Data saving: checking…</div>
+            <small>Choose the recording mode on the <a href="session/#recording-mode">session page</a> before starting a session.</small>
 
             <div class="card" style="margin-bottom: 8px;">
                 <h2>RUN Configuration</h2>
@@ -607,6 +608,18 @@
             const box = document.getElementById('recording');
             const r = recording;
             if (!r) { box.className = 'unknown'; box.innerHTML = 'Data saving: unknown<small>The session page (session/recording.json) is not reachable from here.</small>'; return; }
+            if (r.filter_only && r.session_running) {
+                const running = lastServices.some(s => /^FilterSink[0-9]+$/.test(s.service) && ServiceRunning(s.service));
+                const current = !r.mixed && r.opened === r.workers && r.run_number != null &&
+                    (!Number.isFinite(latestRunNumber) || r.run_number === latestRunNumber);
+                const receiving = current && r.active === r.workers;
+                box.className = running ? (receiving ? 'saving' : 'warn') : 'armed';
+                const status = !running ? 'Waiting for RUN' : !current ? 'Waiting for all output files' :
+                    r.active + '/' + r.workers + ' workers received data in the last 10 s';
+                const size = current ? ' &nbsp; Run ' + r.run_number + ' &middot; ' + FormatBytes(r.bytes) : '';
+                box.innerHTML = 'FILTER ONLY &middot; NO MAIN FILE' + size + '<small>' + status + '</small>';
+                return;
+            }
             if (r.no_file) { box.className = 'nofile'; box.innerHTML = 'NOT SAVING DATA<small>This session writes no run file (started with "Do not write data files"). Start a new session to save data.</small>'; return; }
             if (!r.session_running) { box.className = 'unknown'; box.innerHTML = 'Data saving: no session is running'; return; }
             if (ServiceRunning('FileSink')) {
@@ -654,7 +667,9 @@
             const usable = !!(j && j.available && !j.error);
             [kindSel, preIn, apply].forEach(e => { e.disabled = !usable; });
             latestFilter = usable && j.latest && j.latest.kind ? j.latest : null;
-            latestBtn.disabled = !latestFilter;
+            const filterOnly = !!(j && j.filter_only);
+            kindSel.querySelector('option[value="off"]').disabled = filterOnly;
+            latestBtn.disabled = !latestFilter || (filterOnly && latestFilter.kind === 'off');
             if (!j) { document.getElementById('filter-current').innerHTML = 'Not available: the session page cannot be reached from here.'; return; }
             if (!j.available) { document.getElementById('filter-current').innerHTML = 'Not available: ' + (j.reason || 'no side-output filter in this session') + '.'; return; }
             document.getElementById('filter-current').innerHTML = j.error ? 'Current: ' + j.error :
