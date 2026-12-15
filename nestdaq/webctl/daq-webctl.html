@@ -315,8 +315,8 @@
                     <label class="label-normal"><input type="checkbox" id="wait-ready" onchange="redis_set_checkbox_status('wait-ready')" checked/> Wait Ready </label>
                 </div>
 
-                <label><input type="checkbox" id="auto-sync" autocomplete="off"/> Auto sync mode (E16)</label>
-                <span id="sync-note" role="status">Off</span>
+                <label><input type="checkbox" id="auto-sync" autocomplete="off" disabled/> Auto sync mode (E16)</label>
+                <span id="sync-note" role="status">Checking shared status...</span>
                 <div id="transition-note"></div>
 
                 <div class="command-box">
@@ -644,12 +644,18 @@
             }
         }
 
+        let recordingRequest = 0, recordingApplied = 0;
         function PollRecording() {
+            const request = ++recordingRequest;
+            const epoch = syncEpoch;
             fetch('session/recording.json', { cache: 'no-store' })
                 .then(r => r.ok ? r.json() : null).catch(() => null)
                 .then(j => {
+                    if (request < recordingApplied) return;
+                    recordingApplied = request;
                     recording = j; UpdateRecording();
                     ObserveSession(j);
+                    if (epoch === syncEpoch && !syncChanging) ObserveSync(j);
                     // After END PROCESS: go to the session page, to start the next session, once this one has ended.
                     if (endPressed && j && !j.session_running) location.href = 'session/';
                 });
@@ -953,6 +959,67 @@
         const syncBox = document.getElementById('auto-sync');
         const syncNote = document.getElementById('sync-note');
 
+        let syncMode = null, syncEpoch = 0, syncChanging = false;
+
+        function ObserveSync(info) {
+            if (info && (info.session_running === false || info.end_id !== pageSession || info.ending)) {
+                syncClient = null;
+                syncMode = null;
+            }
+            if (!info || !pageSession || info.end_id !== pageSession || !info.sync || info.ending) {
+                syncBox.disabled = true;
+                syncBox.indeterminate = true;
+                if (!syncClient) syncNote.textContent = 'Shared status unavailable';
+                return;
+            }
+            ShowSync(info.sync);
+        }
+
+        function ShowSync(mode) {
+            if (syncClient && (!mode.enabled || mode.version !== syncClient.version)) syncClient = null;
+            syncMode = mode;
+            syncBox.indeterminate = false;
+            syncBox.disabled = forcePending || syncChanging;
+            syncBox.checked = mode.enabled;
+            if (!mode.enabled) syncNote.textContent = 'Off';
+            else if (!syncClient) {
+                syncNote.textContent = mode.waiting
+                    ? 'On / controlling page not responding. Uncheck before taking over.'
+                    : 'On / controlled in another page. ' + mode.note;
+            }
+        }
+
+        async function ChangeSync(enable, leaving = false) {
+            if (syncChanging || !syncMode || !pageSession) return;
+            const token = enable ? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                x => x.toString(16).padStart(2, '0')).join('') : '';
+            syncChanging = true;
+            syncEpoch++;
+            syncBox.disabled = true;
+            syncBox.indeterminate = true;
+            if (!enable) syncClient = null;
+            syncNote.textContent = enable ? 'Enabling...' : 'Disabling...';
+            try {
+                const response = await fetch('session/auto-sync', {method:'POST', keepalive:leaving,
+                    body:new URLSearchParams({action:enable ? 'on' : 'off', version:syncMode.version,
+                                              end_id:pageSession, token})});
+                const result = await response.json();
+                if (!response.ok || !result.mode) throw Error(result.error || 'Shared status unavailable');
+                if (enable && result.changed && result.mode.enabled && !forcePending) {
+                    syncClient = {token, version:result.mode.version};
+                    syncNote.textContent = 'Checking E16...';
+                }
+                ShowSync(result.mode);
+                if (syncClient) PollSync(syncClient);
+            } catch (error) {
+                syncNote.textContent = 'Change unconfirmed. ' + error.message;
+            } finally {
+                syncChanging = false;
+                syncEpoch++;
+                syncBox.disabled = forcePending || syncBox.indeterminate;
+            }
+        }
+
         function DisableSync(reason) {
             syncClient = null;
             syncBox.checked = false;
@@ -1091,7 +1158,7 @@
             try {
                 // The timestamp also appears in the HTTP access log. Keep the lease token private.
                 const response = await fetch('session/auto-sync?poll=' + start, { method: 'POST',
-                    body: new URLSearchParams({ token: client.token }), signal: abort.signal });
+                    body: new URLSearchParams({ token: client.token, version: client.version, note: syncNote.textContent }), signal: abort.signal });
                 if (!response.ok) throw Error('Status request failed (HTTP ' + response.status + ')');
                 stage = 'reading response';
                 const sample = await response.json();
@@ -1100,6 +1167,11 @@
                 if (abort.signal.aborted || Date.now() - start >= 2000) {
                     abort.abort();
                     throw Error('E16 status request timed out');
+                }
+                if (sample.disarmed) {
+                    syncEpoch++;
+                    ShowSync(sample.mode);
+                    return;
                 }
                 FollowE16(client, sample);
                 setTimeout(() => PollSync(client), 1000);
@@ -1128,28 +1200,31 @@
         }
 
         syncBox.checked = false;
+        syncBox.indeterminate = true;
         syncBox.onchange = () => {
-            if (!syncBox.checked || !confirm('Follow E16 while this page is open? E88 will start automatically when READY if E16 is running, and stop with E16. Uncheck to take manual control.'))
-                return DisableSync('');
-            const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-                x => x.toString(16).padStart(2, '0')).join('');
-            syncNote.textContent = 'Checking E16...';
-            syncClient = { token };
-            PollSync(syncClient);
+            if (!syncMode || syncChanging || syncBox.disabled) return;
+            if (syncBox.checked && !confirm('Enable E16 tracking for this session? Keep this page open. ' +
+                    'E88 can start and stop automatically. Any controller page can switch tracking off.'))
+                return ShowSync(syncMode);
+            return ChangeSync(syncBox.checked);
         };
-        window.addEventListener('pagehide', () => DisableSync(''));
+        window.addEventListener('pagehide', () => {
+            if (syncClient) ChangeSync(false, true);
+        });
 
         function PressTransition(button, automatic = false) {
             const mode = UpdateTransitionButtons();
             const cmd = button.dataset.command;
             if (!mode.allowed.includes(cmd)) return;
             if (mode.escape && !confirm(button.textContent + ' for devices that are not in one state?')) return;
+            if (!automatic && cmd === 'END' && !syncClient && syncMode && syncMode.enabled)
+                ChangeSync(false);
             if (!automatic && syncClient) {
-                if (cmd === 'END') DisableSync('Session ending');
+                if (cmd === 'END') ChangeSync(false);
                 else {
                     // Invalidate an in-flight poll. A manual STOP waits for the next E16 run.
                     const old = syncClient;
-                    syncClient = {token: old.token, recheck: true};
+                    syncClient = {token: old.token, version: old.version, recheck: true};
                     if (cmd === 'STOP' && old.last) {
                         syncClient.last = old.last;
                         syncClient.active = false;

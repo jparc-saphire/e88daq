@@ -301,7 +301,8 @@ const elements = {}, document = {
 };
 const socket = {readyState:1}, WebSocket = {OPEN:1}, socketClosed = false;
 const window = {addEventListener(){}}, crypto = {getRandomValues:x => x};
-const URLSearchParams = class {}, AbortController = class {constructor(){this.signal={};}};
+const pageSession='session', forcePending=false;
+const URLSearchParams = class {constructor(data){Object.assign(this,data);}}, AbortController = class {constructor(){this.signal={};}};
 const PRESS_HOLD_MS = 5000, sent = [];
 let now=10000, nextRunNumber=42, latestRunNumber=NaN, pressed, allowed=[], queued, sample;
 Date.now = () => now;
@@ -312,7 +313,15 @@ function SelectedTexts() { return ['all']; }
 function UpdateTransitionButtons() { return {allowed}; }
 function TargetStates() { return []; }
 function redis_publish(cmd) { sent.push(cmd); }
-async function fetch() { return {ok:true, json:async () => sample}; }
+async function fetch(url, options) {
+    const action = options.body.action;
+    if (action) {
+        const enabled = action === 'on';
+        return {ok:true, json:async () => ({changed:true, mode:{enabled, version:action}})};
+    }
+    if (options.body.version !== 'on') throw Error('missing mode version');
+    return {ok:true, json:async () => sample};
+}
 """ + script + """
 function check(ok) { if (!ok) throw Error(syncNote.textContent + ' / ' + sent); }
 async function step(value, commands) {
@@ -329,8 +338,9 @@ async function test() {
     const next = {...first, run:9, start:'nine', generation:'b'};
     sample = {error:'Another controller is following E16'};
     summaryTime = now;
+    ObserveSync({end_id:pageSession, sync:{enabled:false, version:'off'}});
     syncBox.checked = true;
-    syncBox.onchange();
+    await syncBox.onchange();
     await Promise.resolve();
     await Promise.resolve();
     await step(first, '');
@@ -356,7 +366,7 @@ async function test() {
     await step(next, 'RUN,STOP,RUN,STOP');
     await step({...next,run:10,start:'ten'}, 'RUN,STOP,RUN,STOP,RUN');
     syncBox.checked = false;
-    syncBox.onchange();
+    await syncBox.onchange();
     await queued();
     check(!syncClient && !syncBox.checked && sent.length === 5);
 }
@@ -364,6 +374,128 @@ const loop = imports.mainloop;
 test().then(() => loop.quit('test'), e => {logError(e); imports.system.exit(1);});
 loop.run('test');
 """], check=True, timeout=10)
+
+    @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
+    def test_two_controller_pages(self):
+        page = (m.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
+        script = page[page.index('let syncClient'):page.index('        function PressTransition')]
+        subprocess.run(['gjs', '-c', """
+let mode = {enabled:false, version:'0'}, changes = 0, polls = 0;
+const pageSession = 'session', forcePending = false;
+const crypto = {getRandomValues:x=>x}, URLSearchParams = class {constructor(x){Object.assign(this,x);}};
+const AbortController = class { constructor(){this.signal={};} };
+function setTimeout() {}
+function clearTimeout() {}
+function confirm(){return true;}
+function check(ok){if(!ok) throw Error('unexpected shared state');}
+async function fetch(url, options) {
+    const body = options.body;
+    if (body.action) {
+        const changed = body.version === mode.version;
+        if (changed) mode = {enabled:body.action === 'on', version:String(++changes), note:'Checking'};
+        const result = {changed, mode};
+        return {ok:true,json:async()=>result};
+    }
+    polls++;
+    return {ok:true,json:async()=>({error:'Waiting'})};
+}
+function openPage() {
+    const document = {getElementById: () => ({})};
+    let hide;
+    const window = {addEventListener:(name,fn)=>{if(name==='pagehide') hide=fn;}};
+""" + script + """
+    return {box:syncBox, note:syncNote, owner:()=>!!syncClient, hide,
+            refresh:()=>ObserveSync({session_running:true, end_id:pageSession, sync:mode}),
+            toggle:on=>{syncBox.checked=on;return syncBox.onchange();}};
+}
+async function test(){
+    const a=openPage(), b=openPage();
+    a.refresh(); b.refresh();
+    await Promise.all([a.toggle(true), b.toggle(true)]);
+    a.refresh(); b.refresh();
+    check(a.owner() && !b.owner() && a.box.checked && b.box.checked && polls===1);
+    const third=openPage();
+    third.refresh();
+    check(third.box.checked && !third.owner());
+    third.hide();
+    check(mode.enabled);
+    mode.waiting=true;
+    b.refresh();
+    check(b.note.textContent.includes('not responding'));
+    await b.toggle(false);
+    a.refresh(); third.refresh();
+    check(!a.owner() && !a.box.checked && !b.box.checked && !third.box.checked);
+    await b.toggle(true);
+    a.refresh();
+    check(b.owner() && a.box.checked && polls===2);
+    b.hide();
+    a.refresh();
+    check(!mode.enabled && !a.box.checked);
+}
+const loop=imports.mainloop;
+test().then(()=>loop.quit('test'),e=>{logError(e);imports.system.exit(1);});
+loop.run('test');
+"""], check=True, timeout=10)
+
+    def test_shared_mode_and_racing_pages(self):
+        from unittest.mock import Mock
+        reader = Mock()
+        sync = m.SyncMode(reader)
+        first, second = 'a' * 32, 'b' * 32
+        initial = sync.status()
+        self.assertFalse(initial['enabled'])
+        owned = sync.change(True, initial['version'], first)['mode']
+        self.assertTrue(owned['enabled'])
+        self.assertNotIn(first, str(owned))
+        lost = sync.change(True, initial['version'], second)
+        self.assertFalse(lost['changed'])
+        self.assertEqual(lost['mode'], owned)
+        version = owned['version']
+        self.assertTrue(sync.poll(second, version, '')['disarmed'])
+        reader.poll.assert_not_called()
+        reader.poll.return_value = {'error': 'Missing, stale or invalid E16 status'}
+        self.assertIn('error', sync.poll(first, version, 'Waiting'))
+        self.assertTrue(sync.status()['enabled'])
+        self.assertEqual(sync.status()['note'], 'Waiting')
+        sync.seen -= 6
+        self.assertTrue(sync.status()['waiting'])
+
+        def cancel_during_lookup(token):
+            self.assertTrue(sync.change(False, version, '')['changed'])
+            return {'state': 'RUNNING'}
+
+        reader.poll.side_effect = cancel_during_lookup
+        result = sync.poll(first, version, '')
+        self.assertTrue(result['disarmed'])
+        self.assertNotIn('state', result)
+        off = sync.status()
+        self.assertFalse(off['enabled'])
+        self.assertTrue(sync.change(True, off['version'], second)['changed'])
+        self.assertFalse(sync.change(False, version, '')['changed'])
+        self.assertTrue(sync.status()['enabled'])
+        self.assertTrue(sync.poll(first, version, '')['disarmed'])
+        sync.reset()
+        self.assertFalse(sync.status()['enabled'])
+
+    def test_shared_recording_status(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'timeframe'
+            path.mkdir()
+            (path / 'force-end.id').write_text('c' * 32)
+            sessions = m.Sessions({'SESSION_OUT_BASE': root, 'SESSION_DATA_DIR': root}, None)
+            sessions.state = lambda: dict(out=root, running=True, no_file=True)
+            initial = sessions.recording()
+            with self.assertRaises(ValueError):
+                sessions.change_sync('wrong', True, initial['sync']['version'], 'a' * 32)
+            sessions.change_sync(initial['end_id'], True, initial['sync']['version'], 'a' * 32)
+            observer = sessions.recording()
+            self.assertTrue(observer['sync']['enabled'])
+            self.assertNotIn('a' * 32, str(observer))
+            sessions.change_sync(observer['end_id'], False, observer['sync']['version'], '')
+            self.assertFalse(sessions.recording()['sync']['enabled'])
+            sessions.force_end(initial['end_id'])
+            with self.assertRaises(ValueError):
+                sessions.change_sync(initial['end_id'], True, sessions.sync.status()['version'], 'a' * 32)
 
     def test_status_request_timing(self):
         import io
@@ -380,7 +512,7 @@ loop.run('test');
             handler.log_message = Mock()
             with patch.object(m.time, 'monotonic', side_effect=[1, 1 + duration]):
                 handler.do_POST()
-            handler.sessions.sync.poll.assert_called_once_with('a' * 32)
+            handler.sessions.sync.poll.assert_called_once_with('a' * 32, '', '')
             self.assertEqual(handler.send.call_args.kwargs['headers'],
                              [('Server-Timing', f'e16;dur={duration * 1000:.1f}')])
             if duration >= 0.5:

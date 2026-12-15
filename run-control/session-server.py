@@ -286,10 +286,62 @@ class AutoSync:
                     'start': data.get('start') if source != 'file' else None}
 
 
+class SyncMode:
+    """Shared intent and private command ownership for one DAQ session."""
+
+    def __init__(self, reader):
+        self.reader = reader
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.token = None
+            self.version = secrets.token_hex(16)
+            self.seen = 0
+            self.note = ''
+
+    def _status(self):
+        return dict(version=self.version, enabled=self.token is not None,
+                    waiting=self.token is not None and time.monotonic() - self.seen >= 5,
+                    note=self.note)
+
+    def status(self):
+        with self.lock:
+            return self._status()
+
+    def change(self, enable, version, token):
+        with self.lock:
+            # Compare and set: a delayed click or unload must not change a newer owner.
+            if version != self.version or enable == (self.token is not None):
+                return {'mode': self._status(), 'changed': False}
+            if enable and not re.fullmatch('[0-9a-f]{32}', token):
+                raise ValueError('Invalid controller')
+            self.token = token if enable else None
+            self.version = secrets.token_hex(16)
+            self.seen = time.monotonic()
+            self.note = 'Checking E16...' if enable else ''
+            return {'mode': self._status(), 'changed': True}
+
+    def poll(self, token, version, note):
+        with self.lock:
+            if not token or token != self.token or version != self.version:
+                return {'disarmed': True, 'mode': self._status()}
+            self.seen = time.monotonic()
+            self.note = note[:300]
+        # Do not hold the mode lock across a slow status read. A remote
+        # disarm during the read invalidates the response before dispatch.
+        sample = self.reader.poll(token)
+        with self.lock:
+            if version != self.version:
+                return {'disarmed': True, 'mode': self._status()}
+            return sample
+
+
 class Sessions:
     def __init__(self, env, config_path):
         self.env, self.config_path = env, config_path
-        self.sync = AutoSync(env.get('E16_STATUS_FILE'), env)
+        self.sync = SyncMode(AutoSync(env.get('E16_STATUS_FILE'), env))
         self.base = Path(env['SESSION_OUT_BASE'])
         self.data = Path(env['SESSION_DATA_DIR'])
         self.base.mkdir(parents=True, exist_ok=True)
@@ -475,6 +527,7 @@ class Sessions:
             log = open(self.base / f'{out.name}.log', 'w')
             self.proc = subprocess.Popen(['bash', '-c', command], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                          start_new_session=True, env={**os.environ, **self.env})
+            self.sync.reset()
             info = {'pid': self.proc.pid, 'run_number': run_number, 'out': str(out), 'log': log.name,
                     'command': command, 'started': time.time(), 'ended': None, 'no_file': no_file,
                     'filter_only': filter_only, 'filter_settings': 'b2tt-sc-qa:100' if filter_only else settings}
@@ -493,6 +546,15 @@ class Sessions:
             return None
         return value if re.fullmatch('[0-9a-f]{32}', value) else None
 
+    def change_sync(self, end_id, enable, version, token):
+        with self.lock:
+            state = self.state()
+            if not end_id or end_id != self.end_id(state):
+                raise ValueError('Session changed. Reload the controller.')
+            if (Path(state['out']) / 'timeframe' / f'force-end-{end_id}.request').exists():
+                raise ValueError('Session ending')
+            return self.sync.change(enable, version, token)
+
     def force_end(self, candidate):
         with self.lock:
             state = self.state()
@@ -501,6 +563,7 @@ class Sessions:
             # The owning launcher checks only its own request, even after a restart.
             request = Path(state['out']) / 'timeframe' / f'force-end-{candidate}.request'
             request.touch(exist_ok=False)
+            self.sync.reset()
 
     def recording(self):
         """Whether the running session writes run files, and the run file its FileSink writes now.
@@ -513,6 +576,7 @@ class Sessions:
         end_id = self.end_id(s)
         if end_id:
             info['end_id'] = end_id
+            info['sync'] = self.sync.status()
             info['ending'] = (Path(s['out']) / 'timeframe' / f'force-end-{end_id}.request').is_file()
         if s.get('filter_only'):
             info['filter_only'] = True
@@ -631,6 +695,8 @@ class Sessions:
         with self.lock:
             info = json.loads(path.read_text())
             if info.get('pid') == proc.pid:
+                if path == self.current:
+                    self.sync.reset()
                 info.update(ended=time.time(), returncode=proc.returncode)
                 path.write_text(json.dumps(info))
 
@@ -883,7 +949,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(202, json.dumps({'ending': True}), 'application/json')
         if path == '/auto-sync':
             started = time.monotonic()
-            result = self.sessions.sync.poll(form.get('token', [''])[0])
+            action = form.get('action', ['poll'])[0]
+            token = form.get('token', [''])[0]
+            version = form.get('version', [''])[0]
+            if action in ('on', 'off'):
+                try:
+                    result = self.sessions.change_sync(form.get('end_id', [''])[0], action == 'on',
+                                                       version, token)
+                except (ValueError, OSError) as exc:
+                    return self.send(409, json.dumps({'error': str(exc)}), 'application/json')
+                return self.send(200, json.dumps(result), 'application/json')
+            result = self.sessions.sync.poll(token, version, form.get('note', [''])[0])
             elapsed_ms = (time.monotonic() - started) * 1000
             if elapsed_ms >= 500:
                 poll_id = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('poll', [''])[0]
