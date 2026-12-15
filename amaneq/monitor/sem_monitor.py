@@ -2,7 +2,7 @@
 
 The SEM core in the self-diagnosis system (SDS, module 0xC) of each FPGA scrubs the configuration memory and counts
 the single-event upsets it corrected. This module reads, per FPGA:
-  - the correction count (16 bits, wraps at 2^16; only a reset or a write to the reset register clears it),
+  - the correction count (16 bits, wraps at 2^16; a reconfiguration, a reset or a write to the reset register clears it),
   - the SDS status byte: bit 4 = SEM watchdog alarm (heartbeat lost), bit 5 = uncorrectable error (sticky until reset).
 An uncorrectable error is not repaired by the core: the FPGA needs a reconfiguration. The monitor only reports it.
 
@@ -51,6 +51,21 @@ MZN_SEM_COUNT = 0xC0A0
 
 WATCHDOG_BIT, URE_BIT = 4, 5
 COUNT_WRAP = 1 << 16
+WRAP_FLOOR = COUNT_WRAP >> 1   # a count that falls from at least this value wrapped; from below it, it was cleared
+
+
+def count_delta(before, after):
+    """Corrections between two reads of the 16-bit count, and whether the count was cleared in between.
+
+    A count that falls was either cleared (a reconfiguration or a reset of the FPGA; the corrections since then are the
+    new count) or wrapped past 2^16 (only possible from a high count). Corrections are rare (a few a day), so a clear
+    is told from a wrap by the count it falls from.
+    """
+    if after >= before:
+        return after - before, False
+    if before >= WRAP_FLOOR:
+        return (after - before) % COUNT_WRAP, False
+    return after, True
 
 
 def _base_bytes(address, n):
@@ -189,7 +204,8 @@ def parse_versions(value):
 class FpgaState:
     def __init__(self):
         self.count = None
-        self.total = 0          # corrections since the monitor started, summed modulo 2^16
+        self.total = 0          # corrections since the monitor started, across wraps and clears of the count
+        self.clears = 0         # times the count was seen to fall back (the FPGA was reconfigured or reset)
         self.status = None
         self.ok = False
         self.error = 'not_sampled'
@@ -325,8 +341,13 @@ class SemMonitor:
                     if row['count'] is None:
                         row['delta'] = None
                         continue
-                    row['delta'] = None if state.count is None else (row['count'] - state.count) % COUNT_WRAP
-                    if row['delta']:
+                    if state.count is None:
+                        row['delta'] = None
+                    else:
+                        row['delta'], cleared = count_delta(state.count, row['count'])
+                        if cleared:
+                            row['cleared'] = True
+                            state.clears += 1
                         state.total += row['delta']
                     state.count = row['count']
 
@@ -349,6 +370,7 @@ class SemMonitor:
                 if state.last_success is not None:
                     out.append(metric(prefix + 'sample_age_seconds', '%.1f' % max(0, time.time() - state.last_success), **labels))
                 out.append(metric(prefix + 'corrections_total', state.total, **labels))
+                out.append(metric(prefix + 'count_clears_total', state.clears, **labels))
                 if state.count is not None:
                     out.append(metric(prefix + 'correction_count', state.count, **labels))
                 if state.status is not None and state.ok:
