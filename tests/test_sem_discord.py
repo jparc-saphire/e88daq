@@ -102,6 +102,14 @@ class SemDiscordTest(unittest.TestCase):
             self.assertIn('DAQ running', out.getvalue())
             self.assertIn('hrtdc32/up', out.getvalue())
 
+    def test_test_post_prints_without_apply(self):
+        import io
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sd.main(['--metrics', 'http://127.0.0.1:9/metrics', '--data-dir', '/nonexistent', '--test-post']), 0)
+        self.assertIn('test message', out.getvalue())
+
     def test_apply_needs_webhook(self):
         with self.assertRaises(SystemExit):
             sd.main(['--metrics', 'http://127.0.0.1:9/metrics', '--data-dir', '/nonexistent', '--once', '--apply'])

@@ -101,6 +101,7 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
 
   ```sh
   python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --once
+  python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --webhook <file> --apply --test-post
   python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --webhook <file> --apply
   ```
 - The SEM reader is stricter than the scaler reader, because a mezzanine that does not answer a bus-bridge request
