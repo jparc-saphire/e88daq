@@ -336,7 +336,15 @@ refresh a JSON snapshot such as `{"state":"STOPPED","run":42}` every second,
 including while idle. Only STOPPED and RUNNING are accepted. Never refresh
 the timestamp of a stale upstream sample. Without this setting sync is unavailable.
 
-Keep one controller page open, select all devices and enable auto increment.
+The checkbox is shared across controller pages for the same session, including
+other browsers. The session server sends the setting through recording.json
+every two seconds when pages poll normally. During a failed read the checkbox
+is indeterminate. Only the page that enabled tracking polls E16 and issues
+automatic commands. Other pages show the shared setting and the controlling
+page's last message. Any page can turn it off. A stale change cannot disable
+a newer owner. Enabling on two pages at once grants control to only one.
+
+Keep the controlling page open, select all devices and enable auto increment.
 Check Auto sync mode even before E88 is READY. Complete setup manually.
 If E16 is already RUNNING when E88 reaches READY, the controller confirms
 both observations and starts E88. If both are running it adopts the current
@@ -364,11 +372,14 @@ sample age and page visibility. Match the poll timestamp to the session server
 access log. The Server-Timing header measures the E16 lookup, including lock
 wait. Lookups taking at least 500 ms also generate a slow poll log entry.
 An unanswered request alone cannot identify the source of the delay.
-E88 keeps its own run numbering. A second page must wait five seconds after
-polling stops. Manual setup and transitions leave the checkbox on.
-A manual STOP of a tracked run waits for the next E16 run. Uncheck before
-taking independent manual control. Closing or reloading the page ends
-tracking without sending STOP. Check the state after a disconnect.
+E88 keeps its own run numbering. Manual setup and transitions on the
+controlling page leave the checkbox on. A manual STOP there waits for the next
+E16 run. Uncheck before taking independent manual control from another page.
+Closing an observer has no effect. Closing or reloading the controlling page
+requests disarming without sending STOP. If the page disappears without
+delivering that request, the other pages show a warning after five seconds
+without a poll. They never take over automatically. Uncheck, verify E88,
+then enable tracking on the desired page. A new session starts off.
 
 For direct Redis reads, unset `E16_STATUS_FILE` and set `E16_SOURCE=redis`.
 Supply `E16_METRICS_HOST`, `E16_METRICS_PORT`, `E16_METRICS_DB` and
