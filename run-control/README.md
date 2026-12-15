@@ -234,39 +234,39 @@ refresh a JSON snapshot such as `{"state":"STOPPED","run":42}` every second,
 including while idle. Only STOPPED and RUNNING are accepted. Never refresh
 the timestamp of a stale upstream sample. Without this setting sync is unavailable.
 
-Keep one controller page open, select all devices, enable auto increment and
-check Auto sync mode while E88 is READY and E16 is STOPPED. To join an E16
-run in progress, manually start E88, wait until all devices show RUNNING
-and then check Auto sync mode. The first poll records the current E16 run
-without sending a command or changing the E88 run number. The next E16
-STOP or confirmed run change will stop this manually started run. The page polls
-once per second and sends ordinary RUN and STOP commands on observed changes.
-A higher E16 run number during RUNNING triggers STOP even if the intervening
-STOPPED sample was missed. With start times, both fields must change to confirm
-the new run. The controller waits for E88 READY and checks the latest E16
-state before starting again. A STOP observed during startup is retained.
-A missing or invalid sample suspends commands for up to three seconds from
-the last valid poll. Continued failure disarms tracking. After a five-second polling gap
-or lease expiry, the page holds commands while confirming the same E16 state,
-run and start time, E88 state and latest run number, and controller ownership.
-Recovery requires two matching polls, a new E88 summary between them and less
-than 15 seconds since the last valid poll. The confirmation must arrive within
-five seconds. Neither poll sends commands. A changed run, pending transition,
-unknown E88 run number, takeover or server restart prevents recovery.
-Update the session server and reload the controller page to enable recovery.
-An older server lacks the ownership identifier and cannot confirm a gap. An armed page retries a timed-out two-second status request once
-if the last valid poll was less than four seconds ago. No transition is
-retried. A response after a five-second gap cannot trigger a command.
+Keep one controller page open, select all devices and enable auto increment.
+Check Auto sync mode even before E88 is READY. Complete setup manually.
+If E16 is already RUNNING when E88 reaches READY, the controller confirms
+both observations and starts E88. If both are running it adopts the current
+E88 run without another RUN. Arming while E16 is idle leaves an unrelated
+manual E88 run alone until E16 runs.
+
+E16 STOP stops the tracked E88 run and leaves the checkbox on. The page
+polls once a second and waits for READY and the next E16 run. A higher
+run number with a changed start time also detects a missed STOP. The two
+fields may arrive separately. A STOP during startup survives until E88
+reports RUNNING. A pending command is never resent. Check a transition
+that takes more than 90 seconds.
+
+Invalid or stale input, another controller holding the lease, or an
+unavailable controller suspends commands. The checked page continues
+polling. After an error, a polling gap of at least five seconds or a
+lease change, it requires two matching samples less than five seconds
+apart with the same owner and a new E88 summary between them. It checks
+the next E88 number when READY and the latest number when RUNNING.
+The second observation can trigger the transition needed now. The page
+does not replay intermediate runs. A recent timeout gets one immediate
+retry. A closed controller WebSocket requires reloading the page.
 Timeout details show the attempt, browser request stage, elapsed time, last valid
 sample age and page visibility. Match the poll timestamp to the session server
 access log. The Server-Timing header measures the E16 lookup, including lock
 wait. Lookups taking at least 500 ms also generate a slow poll log entry.
 An unanswered request alone cannot identify the source of the delay.
 E88 keeps its own run numbering. A second page must wait five seconds after
-polling stops. Manual transitions cancel tracking in that page. Coordinate
-manual operations across clients separately. Browser suspension, missed
-transitions, stale input (over three seconds) or a lost connection can leave
-E88 running. Check E88 manually before rearming. Closing the page sends no STOP.
+polling stops. Manual setup and transitions leave the checkbox on.
+A manual STOP of a tracked run waits for the next E16 run. Uncheck before
+taking independent manual control. Closing or reloading the page ends
+tracking without sending STOP. Check the state after a disconnect.
 
 For direct Redis reads, unset `E16_STATUS_FILE` and set `E16_SOURCE=redis`.
 Supply `E16_METRICS_HOST`, `E16_METRICS_PORT`, `E16_METRICS_DB` and
