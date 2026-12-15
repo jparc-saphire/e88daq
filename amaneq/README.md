@@ -92,7 +92,7 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   `..._board_stopped{board}`; raw readings go to daily `amaneq-sem-*.jsonl` files. A raised alarm is also printed
   on standard error. Nothing is done to the board: an uncorrectable error needs a reconfiguration (`../run-control/daqctl.py reconfig`), which is an
   operator decision.
-- `monitor/sem_discord.py` posts the SEM uncorrectable alarm to a Discord channel. It reads only the collector's
+- `monitor/sem_discord.py` (posting as "AMANEQ SEU monitor") posts the SEM uncorrectable alarm to a Discord channel. It reads only the collector's
   metrics and the DAQ run mark `<data dir>/.daq-active`, and never accesses a board. While an FPGA reports the
   alarm it posts a message, repeated every minute while a run is being taken and every five minutes otherwise
   (`--running-interval`, `--stopped-interval`); a newly raised FPGA is posted at once, and one message reports the
