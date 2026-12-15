@@ -224,7 +224,8 @@ python3 run-control/run_sheet.py --spreadsheet "$COPY_ID" --gid 0 --login "$CLIE
 For a private remote login, forward the same free loopback port on both machines
 with `ssh -L localhost:PORT:localhost:PORT USER@HOST` (replace the placeholders).
 Add `--login-port PORT` to the login command on the remote machine. Open the
-printed URL on the local computer within five minutes. Keep that terminal open
+newly printed localhost URL on the local computer within five minutes. It redirects
+to Google. Unrelated requests do not end the wait. Check the terminal for the final result. Keep that terminal open
 and private. The token remains on the remote machine. Anyone able to use that
 remote OS account could use the grant.
 
