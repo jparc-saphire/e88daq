@@ -41,7 +41,7 @@ class SyncTests(unittest.TestCase):
         follow = page[page.index('function FollowE16'):page.index('async function PollSync')]
         subprocess.run(['gjs', '-c', follow + """
 const socket = {readyState: 1}, WebSocket = {OPEN: 1}, socketClosed = false;
-let now = 100000, summaryTime = now, latestRunNumber = 42;
+let now = 100000, summaryTime = now, latestRunNumber = 42, nextRunNumber = 43;
 Date.now = () => now;
 const syncNote = {}, sent = [];
 let client = {};
@@ -78,7 +78,7 @@ allowed = ['RUN'];
 running(5, 'next');
 allowed = ['STOP'];
 running(5, 'next');
-FollowE16(client, stale);
+reject(() => FollowE16(client, stale));
 running(6, 'next');
 check('RUN,STOP,RUN');
 running(6, 'third');
@@ -87,7 +87,7 @@ check('RUN,STOP,RUN,STOP');
 allowed = ['RUN'];
 running(6, 'third');
 allowed = ['STOP'];
-FollowE16(client, stale);
+reject(() => FollowE16(client, stale));
 poll('STOPPED', 6);
 poll('STOPPED', 6);
 allowed = ['RUN'];
@@ -104,9 +104,9 @@ check('RUN,STOP,RUN,STOP,RUN,STOP');
 client = {};
 sent.length = 0;
 allowed = [];
-reject(() => running(7, 'manual'));
+running(7, 'manual');
 allowed = ['STOP'];
-reject(() => poll('STOPPED', 7));
+poll('STOPPED', 7);
 FollowE16(client, {state:'RUNNING', run:7, start:'manual', fresh:true});
 running(7, 'manual');
 check('');
@@ -143,13 +143,13 @@ function gap(age=5000, sample=base) {
 }
 gap();
 FollowE16(client, {...base, fresh:true});
-if (!client.recovering) throw Error('expected hold');
+if (!client.check) throw Error('expected hold');
 now += 1000;
 FollowE16(client, base);
-if (!client.recovering) throw Error('old E88 summary');
+if (!client.check) throw Error('old E88 summary');
 summaryTime = ++now;
 FollowE16(client, base);
-if (client.recovering || client.validAt !== now) throw Error('failed recovery');
+if (client.check || client.validAt !== now) throw Error('failed recovery');
 check('');
 FollowE16(client, {...base, state:'STOPPED'});
 check('STOP');
@@ -163,28 +163,78 @@ FollowE16(client, {...base, run:11, start:'eleven'});
 check('RUN');
 for (const change of [{run:11}, {start:'changed'}, {state:'STOPPED'}, {generation:'other'}]) {
     gap();
-    reject(() => FollowE16(client, {...base, ...change}));
+    FollowE16(client, {...base, ...change});
+    if (!client.check) throw Error('unconfirmed change');
     check('');
 }
 gap();
 FollowE16(client, base);
 latestRunNumber++;
-reject(() => FollowE16(client, base));
+summaryTime = ++now;
+FollowE16(client, base);
+if (!client.check || client.check.e88 !== latestRunNumber) throw Error('changed E88 identity');
+check('');
 gap();
 allowed = ['RUN'];
-reject(() => FollowE16(client, base));
+FollowE16(client, base);
+check('');
 gap();
 client.pending = 'STOP';
-reject(() => FollowE16(client, base));
-gap(15000);
-reject(() => FollowE16(client, base));
+client.deadline = now + 90000;
+allowed = [];
+FollowE16(client, base);
+if (!client.pending) throw Error('pending transition lost');
+check('');
 gap(5000, {...base, generation:undefined});
 reject(() => FollowE16(client, {...base, generation:undefined}));
 gap();
 FollowE16(client, base);
 summaryTime = now += 5000;
-reject(() => FollowE16(client, base));
+FollowE16(client, base);
+if (!client.check) throw Error('reused old confirmation');
 check('');
+
+// An outage across STOP must not permanently disarm the next RUN.
+gap(60000);
+FollowE16(client, {...stopped, fresh:true});
+check('');
+summaryTime = ++now;
+FollowE16(client, stopped);
+check('STOP');
+allowed = ['RUN'];
+FollowE16(client, stopped);
+FollowE16(client, {...base, run:11, start:'eleven'});
+check('STOP,RUN');
+
+// Arm during setup, before the first E88 run, while E16 is already running.
+client = {};
+sent.length = 0;
+latestRunNumber = NaN;
+allowed = ['CONNECT'];
+FollowE16(client, base);
+allowed = ['INIT TASK'];
+FollowE16(client, base);
+allowed = ['RUN'];
+FollowE16(client, base);
+FollowE16(client, base);
+check('');
+nextRunNumber++;
+summaryTime = ++now;
+FollowE16(client, base);
+check('');
+summaryTime = ++now;
+FollowE16(client, base);
+FollowE16(client, base);
+check('RUN');
+allowed = ['STOP'];
+latestRunNumber = nextRunNumber;
+FollowE16(client, stopped);
+FollowE16(client, stopped);
+check('RUN,STOP');
+allowed = ['RUN'];
+FollowE16(client, stopped);
+FollowE16(client, {...base, run:11, start:'eleven'});
+check('RUN,STOP,RUN');
 """], check=True)
 
     @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
@@ -193,7 +243,7 @@ check('');
         poll = page[page.index('async function PollSync'):page.index('syncBox.checked = false;', page.index('async function PollSync'))]
         subprocess.run(['gjs', '-c', poll + """
 const document = {visibilityState:'visible'};
-let now = 1000, timer, queued, syncClient, reason, calls = 0;
+let now = 1000, timer, queued, syncClient, calls = 0;
 const syncNote = {}, URLSearchParams = class {};
 const AbortController = class {
     constructor() { this.signal = {aborted:false}; }
@@ -202,7 +252,7 @@ const AbortController = class {
 Date.now = () => now;
 function setTimeout(fn, ms) { if (ms === 2000) timer = fn; else queued = fn; }
 function clearTimeout() { timer = null; }
-function DisableSync(message) { reason = message; syncClient = null; }
+function DisableSync() { throw Error('unexpected disarm'); }
 function FollowE16(client, sample) { calls++; }
 let timeout = true;
 async function fetch(url) {
@@ -214,19 +264,19 @@ function check(ok) { if (!ok) throw Error('unexpected polling result'); }
 async function test() {
     syncClient = {last:{}, validAt:0};
     await PollSync(syncClient);
-    check(!reason && !calls && queued);
+    check(syncClient && !calls && queued);
     timeout = false;
     await queued();
-    check(calls === 1 && !reason);
+    check(calls === 1 && syncClient);
     timeout = true;
     syncClient = {last:{}, validAt:now};
     await PollSync(syncClient);
     await queued();
-    check(!syncClient && reason.includes('timed out') && calls === 1);
-    check(reason.includes('retry, waiting for headers, 2000 ms') && reason.includes('previous poll=3000'));
+    check(syncClient.recheck && syncNote.textContent.includes('timed out') && calls === 1);
+    check(syncNote.textContent.includes('retry, waiting for headers, 2000 ms') && syncNote.textContent.includes('previous poll=3000'));
     syncClient = {};
     await PollSync(syncClient);
-    check(!syncClient && reason.includes('initial') && reason.includes('visible, poll=7000'));
+    check(syncClient.recheck && syncNote.textContent.includes('initial') && syncNote.textContent.includes('visible, poll=7000'));
     timeout = true;
     syncClient = {last:{}, validAt:now};
     await PollSync(syncClient);
@@ -234,6 +284,81 @@ async function test() {
     timeout = false;
     await queued();
     check(calls === 1);
+}
+const loop = imports.mainloop;
+test().then(() => loop.quit('test'), e => {logError(e); imports.system.exit(1);});
+loop.run('test');
+"""], check=True, timeout=10)
+
+    @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
+    def test_checked_controller_survives_stops_and_errors(self):
+        page = (m.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
+        script = page[page.index('let syncClient'):page.index("        ['serviceSelector', 'instanceSelector'].forEach", page.index('let syncClient'))]
+        subprocess.run(['gjs', '-c', """
+const elements = {}, document = {
+    getElementById: id => elements[id] || (elements[id] = {checked:true}),
+    querySelector: selector => ({dataset:{command:selector.split('"')[1]}})
+};
+const socket = {readyState:1}, WebSocket = {OPEN:1}, socketClosed = false;
+const window = {addEventListener(){}}, crypto = {getRandomValues:x => x};
+const URLSearchParams = class {}, AbortController = class {constructor(){this.signal={};}};
+const PRESS_HOLD_MS = 5000, sent = [];
+let now=10000, nextRunNumber=42, latestRunNumber=NaN, pressed, allowed=[], queued, sample;
+Date.now = () => now;
+function setTimeout(fn, ms) { if (ms !== 2000) queued = fn; }
+function clearTimeout() {}
+function confirm() { return true; }
+function SelectedTexts() { return ['all']; }
+function UpdateTransitionButtons() { return {allowed}; }
+function TargetStates() { return []; }
+function redis_publish(cmd) { sent.push(cmd); }
+async function fetch() { return {ok:true, json:async () => sample}; }
+""" + script + """
+function check(ok) { if (!ok) throw Error(syncNote.textContent + ' / ' + sent); }
+async function step(value, commands) {
+    sample = value;
+    summaryTime = now += 1000;
+    const poll = queued;
+    queued = null;
+    await poll();
+    check(syncBox.checked && syncClient && queued && sent.join() === commands);
+}
+async function test() {
+    const first = {run:8, state:'RUNNING', start:'eight', generation:'a', fresh:false};
+    const stop = {...first, state:'STOPPED'};
+    const next = {...first, run:9, start:'nine', generation:'b'};
+    sample = {error:'Another controller is following E16'};
+    summaryTime = now;
+    syncBox.checked = true;
+    syncBox.onchange();
+    await Promise.resolve();
+    await Promise.resolve();
+    await step(first, '');
+    allowed = ['RUN'];
+    await step(first, '');
+    await step(first, 'RUN');
+    latestRunNumber = 42;
+    allowed = ['STOP'];
+    await step(first, 'RUN');
+    await step(stop, 'RUN,STOP');
+    allowed = [];
+    await step(stop, 'RUN,STOP');
+    allowed = ['RUN'];
+    for (let i=0; i<20; i++) await step({error:'Missing, stale or invalid E16 status'}, 'RUN,STOP');
+    await step({...next, fresh:true}, 'RUN,STOP');
+    await step(next, 'RUN,STOP,RUN');
+    await step(next, 'RUN,STOP,RUN');
+    allowed = ['STOP'];
+    await step(next, 'RUN,STOP,RUN');
+    PressTransition({dataset:{command:'STOP'}});
+    allowed = ['RUN'];
+    await step(next, 'RUN,STOP,RUN,STOP');
+    await step(next, 'RUN,STOP,RUN,STOP');
+    await step({...next,run:10,start:'ten'}, 'RUN,STOP,RUN,STOP,RUN');
+    syncBox.checked = false;
+    syncBox.onchange();
+    await queued();
+    check(!syncClient && !syncBox.checked && sent.length === 5);
 }
 const loop = imports.mainloop;
 test().then(() => loop.quit('test'), e => {logError(e); imports.system.exit(1);});
