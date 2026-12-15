@@ -198,8 +198,40 @@ not known is the string `UNBOUND`, never empty and never a guess; what the shift
   other runs, which only read their files, do not count). Other programs that read the
   data disk can look at the same mark to stay off the disk during a run. If that process is lost, `python3 nestdaq/lib/runrecord.py hash <entry>` does it by hand.
 - A failure to record never stops a run: it is listed in `record.problems`, and in the hook record of `hooks.jsonl`.
-- Not recorded yet: the mezzanine settings of the HR-TDC boards (bypass, ToT filter), the E16 run number, slow control, the scan of the
+- Not recorded yet: the mezzanine settings of the HR-TDC boards (bypass, ToT filter), slow control, the scan of the
   run file (`file_scan`), and the shift's selections before a run (the run cannot be refused for missing ones yet).
+
+### Optional run summary in Google Sheets
+
+With E16_SOURCE=export the run hook saves the observed E16 number at RUN when the local
+export is fresh (within three seconds) and RUNNING. Otherwise it stays UNBOUND.
+An independent worker can mirror run list entries in either recording mode. It never opens
+the data files or sends snapshots. No Google credentials are needed by the DAQ.
+
+1. Enable the Sheets API in a Google Cloud project and create a dedicated service account
+   without project roles. Share **only the test copy** with its email as Editor. Keep the copy
+   restricted. If permitted, store its JSON key outside the repository with owner-only access.
+2. In a separate virtual environment install PyYAML and 'google-auth[requests]'.
+   Set RUNLIST to the runlist directory, COPY_ID to the spreadsheet ID, KEY to the key path,
+   and FIRST to the first run approved for export. Use the numeric tab ID for --gid.
+3. Preview a synthetic run list against the copy first. A preview reads the sheet only
+   if there is a matching local entry. It prints counts without sending the run fields.
+   Check the row before enabling writes.
+
+```sh
+python3 run-control/run_sheet.py "$RUNLIST" --first "$FIRST" --spreadsheet "$COPY_ID" --gid 0 --key "$KEY"
+```
+
+Append --apply for one pass or --apply --watch to check for changes every five seconds.
+Use one writer per copy. Keep rows in place and avoid simultaneous edits to the output cells
+between its read and update. The worker matches B by run number, or takes the next prepared
+row with an ID in A after the last used run. It fills only empty B (run), C (E16), D (start),
+G (DAQ comment as literal text) and, on completion, E (stop). Times are JST. Review comments
+for sharing before enabling this feature. Existing formulas, presets and manual notes are
+left alone. Prepare more numbered rows before the sheet fills. Watch mode retries failures
+after a minute in run order. Restarting rechecks entries from FIRST, including completed runs
+missed during downtime. A header mismatch, duplicate run or unavailable row requires manual
+correction. Run once without --watch for diagnostics.
 
 ### Sharing board access with the scaler monitor
 

@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -276,6 +277,31 @@ def _read_redis_text(port, key):
         return None
 
 
+def exported_e16_run():
+    """Sample the local export at RUN only. Never contact the status sender."""
+    path = os.environ.get('E16_STATUS_FILE')
+    if os.environ.get('E16_SOURCE') != 'export' or not path:
+        return UNBOUND
+    try:
+        def opener(name, flags):
+            return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+        with open(path, 'rb', opener=opener) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+                return UNBOUND
+            data = json.loads(stream.read(4097))
+        now = time.time_ns()
+        run, stamp = data['run'], data['updated_ns']
+        if (type(stamp) is int and all(0 <= now - t <= 3_000_000_000 for t in (stamp, info.st_mtime_ns))
+                and data['state'] == 'RUNNING' and isinstance(data['start'], str) and data['start']
+                and type(run) is int and 0 <= run < 2**53):
+            return run
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        pass
+    return UNBOUND
+
+
 def start(context, run_number, redis_port=None, comment=None):
     """Create the entry of a run (PARTIAL) and its snapshot. Returns (path, problems). Never raises for recording problems."""
     data_dir = Path(context['data_dir'])
@@ -290,6 +316,7 @@ def start(context, run_number, redis_port=None, comment=None):
     rec = new_record(run_number, None if series == UNBOUND else series)
     rec['run']['start_time'] = now_iso()
     rec['run']['_started_epoch'] = time.time()
+    rec['beamtime']['e16_run_number'] = exported_e16_run()
     release = context.get('release') or UNBOUND
     rec['release'] = compact_release(release) if isinstance(release, dict) else release
     boards, preflight = {}, {}
