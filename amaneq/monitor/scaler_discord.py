@@ -27,8 +27,11 @@ import sys
 import tempfile
 import time
 import urllib.request
+import importlib.util
 
-import sem_discord
+_spec = importlib.util.spec_from_file_location('sem_discord', Path(__file__).resolve().parent / 'sem_discord.py')
+sem_discord = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sem_discord)
 
 NAME = 'AMANEQ scaler monitor'
 JST = timezone(timedelta(hours=9))

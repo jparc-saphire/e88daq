@@ -8,7 +8,6 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'amaneq' / 'monitor'))
 spec = importlib.util.spec_from_file_location('scaler_discord', ROOT / 'amaneq' / 'monitor' / 'scaler_discord.py')
 sc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sc)
