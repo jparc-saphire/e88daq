@@ -84,8 +84,11 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   same lock, every `every_cycles` cycles. Per FPGA it reads the SDS status byte (bit 4: SEM watchdog alarm, bit 5:
   uncorrectable error, sticky) and the 16-bit correction count. The count is read byte by byte, so it is read twice
   (three times when the two differ) and a value is taken only when two readings agree. Exported as
-  `e88_amaneq_sem_corrections_total{board,fpga}` (increases since the collector started, modulo 2^16),
-  `..._correction_count`, `..._alarm{alarm=watchdog|uncorrectable}`, `..._read_ok`, `..._sample_age_seconds` and
+  `e88_amaneq_sem_corrections_total{board,fpga}` (corrections since the collector started),
+  `..._correction_count` (the register: corrections since the FPGA was last configured or reset),
+  `..._count_clears_total` (times the register fell back to a lower value, i.e. the FPGA was reconfigured or reset;
+  a fall from 2^15 or more is taken as a wrap past 2^16 instead), `..._alarm{alarm=watchdog|uncorrectable}`,
+  `..._read_ok`, `..._sample_age_seconds` and
   `..._board_stopped{board}`; raw readings go to daily `amaneq-sem-*.jsonl` files. A raised alarm is also printed
   on standard error. Nothing is done to the board: an uncorrectable error needs a reconfiguration (`../run-control/daqctl.py reconfig`), which is an
   operator decision.

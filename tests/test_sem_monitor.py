@@ -124,6 +124,29 @@ class SemMonitorTest(unittest.TestCase):
         self.assertTrue(written <= sem.ALLOWED_WRITES)
         self.assertEqual(m.archive(m.read_all()).name[:11], 'amaneq-sem-')
 
+    def test_count_delta_tells_clear_from_wrap(self):
+        self.assertEqual(sem.count_delta(1, 1), (0, False))
+        self.assertEqual(sem.count_delta(2, 5), (3, False))
+        self.assertEqual(sem.count_delta(0xfffe, 3), (5, False))      # wrapped from a high count
+        self.assertEqual(sem.count_delta(1, 0), (0, True))            # reconfigured: cleared, no correction
+        self.assertEqual(sem.count_delta(2, 1), (1, True))            # cleared, then one correction
+        self.assertEqual(sem.count_delta(0x7fff, 0), (0, True))
+        self.assertEqual(sem.count_delta(0x8000, 0), (0x8000, False))
+
+    def test_cleared_count_is_not_counted_as_a_wrap(self):
+        self.board.sem_count = 2
+        m = self.monitor()
+        m.read_all()
+        self.board.sem_count = 0                                       # the base FPGA was reconfigured
+        row = m.read_all()['boards']['a']['base']
+        self.assertEqual((row['delta'], row.get('cleared')), (0, True))
+        self.board.sem_count = 1
+        row = m.read_all()['boards']['a']['base']
+        self.assertEqual((row['delta'], row.get('cleared')), (1, None))
+        text = m.metrics(lambda n, v, **l: n + str(sorted(l.items())) + ' ' + str(v))
+        self.assertIn("e88_amaneq_sem_corrections_total[('board', 'a'), ('fpga', 'base')] 1", text)
+        self.assertIn("e88_amaneq_sem_count_clears_total[('board', 'a'), ('fpga', 'base')] 1", text)
+
     def test_torn_count_takes_agreeing_pair(self):
         mzn = self.board.mezzanines[UPPER]
         mzn.sem_count, mzn.carry_on_read = 0x00ff, [1]        # the first read sees 0x01ff (low 0xff, high after the carry)
