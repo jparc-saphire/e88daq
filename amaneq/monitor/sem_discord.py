@@ -113,6 +113,7 @@ def main(argv=None):
     ap.add_argument('--poll', type=float, default=10)
     ap.add_argument('--once', action='store_true', help='check once and exit')
     ap.add_argument('--apply', action='store_true', help='post to Discord (otherwise print only)')
+    ap.add_argument('--test-post', action='store_true', help='post one test message and exit (with --apply)')
     a = ap.parse_args(argv)
     runrecord = _runrecord()
     if a.apply:
@@ -137,6 +138,8 @@ def main(argv=None):
             print(f'#W: sem-discord: post failed: {type(error).__name__}', file=sys.stderr, flush=True)
         return False
 
+    if a.test_post:
+        return 0 if send('AMANEQ SEM notifier: test message. Uncorrectable SEM alarms will be posted here.') else 1
     notifier = Notifier(send, a.running_interval, a.stopped_interval)
     failing = False
     while True:
