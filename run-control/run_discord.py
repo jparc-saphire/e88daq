@@ -109,6 +109,26 @@ def data_size(record, directory=None):
     return f'{size} B'
 
 
+def filter_label(record):
+    """Use the run snapshot, even if the operator has since changed the filter."""
+    settings = record.get('daq', {}).get('side_filter')
+    if not isinstance(settings, dict):
+        return 'Unknown'
+    kind = settings.get('kind_at_start')
+    if kind == 'off':
+        return 'Off'
+    names = {'b2tt-sc-qa': 'B2TT-E16 and SC-OR', 'b2tt-sc': 'B2TT-E16 and SC',
+             'sc': 'SC', 'sc-mrpc': 'SC and MRPC', 'sc-mrpc-pairs': 'SC and MRPC pairs',
+             'e16-sc': 'E16 and SC', 'trigger': 'E88 trigger', 'prescale': 'Prescale only'}
+    if not isinstance(kind, str) or kind not in names:
+        return 'Unknown'
+    factor = str(settings.get('prescale_at_start'))
+    if not re.fullmatch(r'[1-9][0-9]{0,8}|1000000000', factor):
+        return names[kind] + ' (prescale unknown)'
+    sample = f'unbias 1/{factor}'
+    return sample if kind == 'prescale' else names[kind] + ' + ' + sample
+
+
 def message(record, event, comments=False, size=None):
     values = fields(record)
     run = record['run']
@@ -137,6 +157,7 @@ def message(record, event, comments=False, size=None):
             add('Elapsed', 'Unknown')
         add('Stop reason', reason)
         add('Data size (main)', size if size is not None else data_size(record))
+    add('Filter', filter_label(record), False)
     if comments:
         comment = values.get(6, '').strip() or '—'
         add('DAQ comment', comment if len(comment) <= 1024 else comment[:1023] + '…', False)

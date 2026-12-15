@@ -85,7 +85,8 @@ wrappers that take the shared board-access lock.
 - `run --no-file` omits the main FileSink. Filters are skipped unless requested with `--filter-without-file`.
 - `session-server.py` serves a small page (loopback only, behind the password-protected proxy of the experiment portal) that
   starts such a `--webctl` session with an explicit run number and shows the result of the last one. Choose the recording mode before starting a session.
-  **Save main file** is the default and retains the normal filter settings. **Filter only** passes `--filter-only-qa`
+  **Filter only** is selected by default. Check **Save main file** beside it to select full recording
+  with the normal previous filter settings. Leaving it unchecked in **Filter only** passes `--filter-only-qa`
   to daqctl. It requires an existing `--e88-param` index in the session command and starts `b2tt-sc-qa`
   with 10 workers, prescale 100, slope 8.0003242, 500 records, a gate of [−1500, −950] ns and decision windows
   of 10 ns (SC), 16 ns (MRPC) and [−5, 20] ns (warm-up). This overrides any previous filter selection or windows.
@@ -284,6 +285,8 @@ path on persistent local storage for every restart of a given channel.
 python3 run-control/run_discord.py "$RUNLIST" --first "$FIRST" --comments --webhook "$HOOK" --state "$STATE" --watch --apply
 ```
 
+Both events include the filter and unbiased sampling factor recorded at run start.
+For example, `b2tt-sc-qa` with prescale 100 is displayed as `B2TT-E16 and SC-OR + unbias 1/100`.
 START includes E88 and E16 run numbers and the start time in JST. STOP adds the end
 time, elapsed time, stop reason and main file size in decimal units. Filter output is excluded.
 A no-file run shows "No main file". The worker uses the recorded byte count or, while

@@ -184,3 +184,20 @@ class TestDiscord(unittest.TestCase):
         response.read.return_value = b'{"id":"11"}'
         self.assertEqual(discord.post('/mock', {}, '11'), '11')
         self.assertEqual(conn.request.call_args.args[:2], ('PATCH', '/mock/messages/11'))
+
+    def test_filter_at_start_on_both_events(self):
+        self.assertEqual(discord.filter_label(self.record), 'Unknown')
+        settings = {'kind_at_start': 'b2tt-sc-qa', 'prescale_at_start': '100'}
+        self.record['daq'] = {'side_filter': settings}
+        for event in ('START', 'STOP'):
+            if event == 'STOP':
+                self.stop()
+            items = discord.message(self.record, event)['embeds'][0]['fields']
+            self.assertEqual([item['value'] for item in items if item['name'] == 'Filter'],
+                             ['B2TT-E16 and SC-OR + unbias 1/100'])
+        settings['prescale_at_start'] = 1000
+        self.assertEqual(discord.filter_label(self.record), 'B2TT-E16 and SC-OR + unbias 1/1000')
+        settings['kind_at_start'] = 'off'
+        self.assertEqual(discord.filter_label(self.record), 'Off')
+        settings.update(kind_at_start='sc', prescale_at_start='UNBOUND')
+        self.assertEqual(discord.filter_label(self.record), 'SC (prescale unknown)')
