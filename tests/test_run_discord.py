@@ -1,5 +1,7 @@
 import io
 import json
+import os
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 import sys
@@ -125,56 +127,82 @@ class TestDiscord(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             discord.post('/mock', {})
 
-    def test_main_size_only_at_stop(self):
+    def filtered_run(self):
+        self.directory = self.root / 'runlist'
+        self.directory.mkdir()
+        self.args[1] = str(self.directory)
+        self.entry = self.directory / self.entry.name
         self.record['file'] = {'locator': 'none (--no-file)', 'size_bytes': 0}
-        self.assertNotIn('Data size', str(discord.message(self.record, 'START')))
+        self.record['daq'] = {'side_filter': {'kind_at_start': 'b2tt-sc-qa', 'suffix': 'b2tt-sc-qa'}}
         self.stop()
-        self.assertIn('No main file', str(discord.message(self.record, 'STOP')))
-        for size, expected in [(0, '0 B'), (1234567, '1.23 MB'), (2500000000, '2.50 GB'),
-                               (1260000000000, '1.26 TB'), ('UNBOUND', 'Unknown')]:
-            self.record['file'] = {'size_bytes': size}
-            self.assertEqual(discord.data_size(self.record), expected)
+        self.stopped = datetime.fromisoformat(self.record['run']['stop_time']).timestamp()
+        clock = patch.object(discord.time, 'time', return_value=self.stopped + 10)
+        self.now = clock.start()
+        self.addCleanup(clock.stop)
+
+    def output(self, suffix, size):
+        path = self.root / f'run000042_{suffix}.dat'
+        with path.open('wb') as stream:
+            stream.truncate(size)
+        os.utime(path, (self.stopped, self.stopped))
+        path.with_suffix('.summary.json').write_text('{}')
+        return path
+
+    def test_filter_only_total_excludes_main_and_sidecars(self):
+        self.filtered_run()
+        self.assertNotIn('Data size', str(discord.message(self.record, 'START')))
+        for i in range(1, 11):
+            self.output(f'b2tt-sc-qa-w{i}', i * 100000000)
+        for name in ('run000042.dat', 'run000042_b2tt-sc-qa-w1.marks.tsv.timing.bin',
+                     'run000042_b2tt-sc-qa-w1.marks.tsv', 'run000042_sc.dat', 'run000043_b2tt-sc-qa-w1.dat'):
+            (self.root / name).write_bytes(b'x' * 1000)
+        with patch.object(Path, 'open', side_effect=AssertionError('no file content reads')):
+            size = discord.data_size(self.record, self.directory)
+        self.assertEqual(size, '5.50 GB')
+        stop = discord.message(self.record, 'STOP', size=size)
+        self.assertIn('Data size (filtered)', str(stop))
+        self.assertNotIn('No main file', str(stop))
 
     @patch.object(discord, 'post')
-    def test_pending_edit_after_close_and_restart(self, post):
-        directory = self.root / 'runlist'
-        directory.mkdir()
-        self.args[1] = str(directory)
-        self.entry = directory / self.entry.name
-        self.record['file'] = {'locator': 'source:/data/run000042.dat', 'sha256_state': 'pending'}
-        self.stop()
-        marker = self.root / '.daq-active'
-        marker.touch()
-        main = self.root / 'run000042.dat'
-        with main.open('wb') as stream:
-            stream.truncate(1500000)
+    def test_pending_edit_after_last_worker_and_restart(self, post):
+        self.filtered_run()
+        for i in range(1, 10):
+            self.output(f'b2tt-sc-qa-w{i}', 150000)
         post.side_effect = ['10', '11', '11']
         with patch.object(sys, 'argv', self.args + ['--apply']):
             discord.main()
             self.assertEqual(post.call_count, 2)
             self.assertIn('Pending', str(post.call_args.args[1]))
-            marker.unlink()
+            self.output('b2tt-sc-qa-w10', 150000)
             discord.main()
             self.assertEqual(post.call_args.args[2], '11')
             self.assertIn('1.50 MB', str(post.call_args.args[1]))
-            self.record['file'].update(sha256_state='done', size_bytes=1500000)
-            self.stop()
             discord.main()
         self.assertEqual(post.call_count, 3)
 
-    @patch.object(discord, 'post')
-    def test_late_runlist_size_without_main_file(self, post):
-        self.record['file'] = {'locator': 'source:/data/run000042.dat', 'sha256_state': 'pending'}
-        self.stop()
-        post.side_effect = ['10', '11', '11']
-        with patch.object(sys, 'argv', self.args + ['--apply']):
-            discord.main()
-            self.record['file'].update(sha256_state='done', size_bytes=12000000000)
-            self.stop()
-            discord.main()
-        self.assertEqual(post.call_count, 3)
-        self.assertEqual(post.call_args.args[2], '11')
-        self.assertIn('12.00 GB', str(post.call_args.args[1]))
+    def test_filter_size_with_main_and_changed_kind(self):
+        self.filtered_run()
+        self.record['file'] = {'size_bytes': 99999999}
+        settings = self.record['daq']['side_filter']
+        settings.update(suffix='sc', kind_at_start='trigger')
+        path = self.output('sc', 10000)
+        self.assertEqual(discord.data_size(self.record, self.directory), '10.00 kB')
+        self.now.return_value = self.stopped + 1
+        self.assertEqual(discord.data_size(self.record, self.directory), 'Pending')
+        self.now.return_value = self.stopped + 301
+        path.with_suffix('.summary.json').unlink()
+        self.assertEqual(discord.data_size(self.record, self.directory), 'Incomplete')
+        settings['kind_at_start'] = 'off'
+        self.assertEqual(discord.data_size(self.record, self.directory), 'Not recorded')
+
+    def test_legacy_workers_and_gaps(self):
+        self.filtered_run()
+        self.record['file'] = {'size_bytes': 12345}
+        self.output('b2tt-sc-qa-w1', 11)
+        self.output('b2tt-sc-qa-w3', 12)
+        self.assertEqual(discord.data_size(self.record, self.directory), 'Pending')
+        self.output('b2tt-sc-qa-w2', 13)
+        self.assertEqual(discord.data_size(self.record, self.directory), '36 B')
 
     @patch('http.client.HTTPSConnection')
     def test_edit_request(self, connect):
