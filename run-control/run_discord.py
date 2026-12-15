@@ -1,0 +1,199 @@
+"""Notify one Discord channel from the same run list as the Sheets workers."""
+import argparse
+from datetime import datetime
+import fcntl
+import getpass
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import sys
+import time
+from urllib.parse import urlsplit
+import warnings
+
+import yaml
+
+from run_sheet import fields
+
+
+def webhook_path(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.netloc != 'discord.com' or parsed.query or parsed.fragment
+            or not re.fullmatch(r'/api(?:/v[0-9]+)?/webhooks/[0-9]+/[a-zA-Z0-9_.-]+', parsed.path)):
+        raise ValueError('Expected a Discord webhook URL')
+    return parsed.path
+
+
+def configure(path):
+    if not sys.stdin.isatty():
+        raise ValueError('Use a private interactive terminal')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', getpass.GetPassWarning)
+        url = getpass.getpass('Discord webhook URL (hidden): ').strip()
+    webhook_path(url)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+        stream.write(url + '\n')
+    print('Webhook saved. No message sent.')
+
+
+def read_webhook(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError('Use a private webhook file owned by this user')
+    return webhook_path(path.read_text().strip())
+
+
+class RateLimit(Exception):
+    pass
+
+
+def post(path, payload):
+    # No redirects, URL logging or automatic retries of POST.
+    conn = http.client.HTTPSConnection('discord.com', timeout=12)
+    try:
+        conn.request('POST', path + '?wait=true', json.dumps(payload),
+                     {'Content-Type': 'application/json', 'User-Agent': 'E88RunStatus/1.0'})
+        response = conn.getresponse()
+        body = response.read(65536)
+        if response.status == 429:
+            delay = response.getheader('Retry-After') or json.loads(body)['retry_after']
+            raise RateLimit(max(1, math.ceil(float(delay))))
+        if response.status != 200:
+            raise RuntimeError('HTTP', response.status)
+        return json.loads(body)['id']
+    finally:
+        conn.close()
+
+
+def message(record, event, comments=False):
+    values = fields(record)
+    run = record['run']
+    stopped = event == 'STOP'
+    reason = run.get('stop_reason')
+    if reason not in ('normal', 'manual', 'error'):
+        reason = 'unknown'
+    color = 0x2BA471 if not stopped else (0x4285D4 if reason == 'normal' else 0xD76528)
+    items = []
+
+    def add(label, text, inline=True):
+        items.append({'name': label, 'value': str(text), 'inline': inline})
+
+    add('E16 run', values.get(2, 'Unknown'))
+    add('Start (JST)', values[3])
+    if stopped:
+        add('Stop (JST)', values[4])
+        duration = run.get('duration_s')
+        if duration is None:
+            duration = (datetime.fromisoformat(run['stop_time']) - datetime.fromisoformat(run['start_time'])).total_seconds()
+        if type(duration) in (int, float) and math.isfinite(duration) and duration >= 0:
+            minutes, seconds = divmod(round(duration), 60)
+            hours, minutes = divmod(minutes, 60)
+            add('Elapsed', f'{hours:02d}:{minutes:02d}:{seconds:02d}')
+        else:
+            add('Elapsed', 'Unknown')
+        add('Stop reason', reason)
+    if comments:
+        comment = values.get(6, '').strip() or '—'
+        add('DAQ comment', comment if len(comment) <= 1024 else comment[:1023] + '…', False)
+    embed = {'title': f'E88 run {values[1]}  •  {event}', 'color': color, 'fields': items}
+    return {'embeds': [embed], 'allowed_mentions': {'parse': []}}
+
+
+def scan(directory, first, seen, db, send, comments):
+    for path in sorted(directory.glob('run*.yaml')):
+        match = re.fullmatch(r'run([0-9]{6,})\.yaml', path.name)
+        if not match or int(match[1]) < first:
+            continue
+        info = path.stat()
+        version = (info.st_ino, info.st_mtime_ns)
+        if seen.get(path) == version:
+            continue
+        record = yaml.safe_load(path.read_text())
+        number = fields(record)[1]
+        if number != int(match[1]):
+            raise ValueError('Run number mismatch')
+        events = ['START', 'STOP'] if record['record']['status'] == 'COMPLETE' else ['START']
+        for event in events:
+            key = (number, event)
+            if db.execute('SELECT 1 FROM sent WHERE run=? AND event=?', key).fetchone():
+                continue
+            payload = message(record, event, comments)
+            receipt = send(payload)
+            if not receipt:
+                raise ValueError('Missing confirmation')
+            with db:
+                db.execute('INSERT INTO sent VALUES (?, ?, ?)', (*key, receipt))
+            print('run', number, event, 'confirmed' if receipt != 'preview' else 'preview', flush=True)
+        seen[path] = version
+
+
+def run(args):
+    if args.configure:
+        configure(args.configure)
+        return
+    if not args.runlist or not args.runlist.is_dir() or args.first is None or args.first < 1:
+        raise ValueError('Specify a run list and first run')
+    if args.apply:
+        if not args.webhook or not args.state:
+            raise ValueError('Live notification requires a webhook and state file')
+        path = read_webhook(args.webhook)
+
+        def send(payload):
+            return post(path, payload)
+    else:
+        def send(payload):
+            print(json.dumps(payload, ensure_ascii=False))
+            return 'preview'
+
+    seen = {}
+    db = sqlite3.connect(args.state if args.apply else ':memory:')
+    try:
+        db.execute('CREATE TABLE IF NOT EXISTS sent(run INTEGER, event TEXT, receipt TEXT, PRIMARY KEY(run,event))')
+        while True:
+            try:
+                scan(args.runlist, args.first, seen, db, send, args.comments)
+                delay = 5
+            except Exception as exc:
+                if not args.watch:
+                    raise
+                delay = exc.args[0] if isinstance(exc, RateLimit) else 60
+                status = exc.args[1] if isinstance(exc, RuntimeError) and exc.args[:1] == ('HTTP',) else ''
+                print('Delivery failed', type(exc).__name__, status, 'retry in', delay, 's', file=sys.stderr)
+            if not args.watch:
+                return
+            time.sleep(delay)
+    finally:
+        db.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('runlist', type=Path, nargs='?')
+    parser.add_argument('--first', type=int)
+    parser.add_argument('--configure', type=Path, help='Save a new webhook file interactively and exit')
+    parser.add_argument('--webhook', type=Path, help='Private file containing the Discord webhook URL')
+    parser.add_argument('--state', type=Path, help='Local delivery ledger')
+    parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--watch', action='store_true')
+    parser.add_argument('--comments', action='store_true', help='Include DAQ comments in messages')
+    args = parser.parse_args()
+    try:
+        if args.apply and args.state and not args.configure:
+            with open(str(args.state) + '.lock', 'a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                run(args)
+        else:
+            run(args)
+    except Exception as exc:
+        # Exceptions can contain the webhook token or a full run record.
+        sys.exit('Discord setup or delivery failed: ' + type(exc).__name__)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    main()

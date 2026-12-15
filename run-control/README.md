@@ -261,6 +261,38 @@ after a minute in run order. Restarting rechecks entries from FIRST, including c
 missed during downtime. A header mismatch, duplicate run or unavailable row requires manual
 correction. Run once without --watch for diagnostics.
 
+### Optional Discord data-taking notifications
+
+Use one independent worker per channel. It watches the same run list every five seconds,
+even if the Sheets workers are offline. It needs only Python and PyYAML. It never opens
+data files or uses the DAQ network. No change to the DAQ release is needed for this worker.
+
+Create an incoming webhook for the intended channel. On a private terminal, set HOOK
+to a new file path in a private directory outside Git. Paste the URL at the hidden prompt.
+Do not put it in the command line or a unit file.
+
+```sh
+python3 run-control/run_discord.py --configure "$HOOK"
+python3 run-control/run_discord.py "$RUNLIST" --first "$FIRST" --comments
+```
+
+The second command only previews messages locally. Choose FIRST as the first authorized
+run. Review who can see DAQ comments before including --comments. Keep the same STATE
+path on persistent local storage for every restart of a given channel.
+
+```sh
+python3 run-control/run_discord.py "$RUNLIST" --first "$FIRST" --comments --webhook "$HOOK" --state "$STATE" --watch --apply
+```
+
+START includes E88 and E16 run numbers and the start time in JST. STOP adds the end
+time, elapsed time and stop reason. Unknown E16 numbers are marked explicitly. Comments
+are limited to one embed field and mentions are disabled. After downtime or for short
+runs both events can arrive together. Discord confirmation is recorded in SQLite after
+each post. Rewrites of completed run lists and restarts skip confirmed events.
+A lost acknowledgement or a crash between sending and recording can duplicate a post.
+The worker observes rate-limit delays and otherwise retries after a minute in run order.
+A revoked webhook must be replaced before delivery can resume.
+
 ### Sharing board access with the scaler monitor
 
 Pass `--board-lock <file>` to daqctl when the mezzanine scaler collector is enabled, using its configured lock path.
