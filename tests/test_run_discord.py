@@ -124,3 +124,63 @@ class TestDiscord(unittest.TestCase):
         response.status = 302
         with self.assertRaises(RuntimeError):
             discord.post('/mock', {})
+
+    def test_main_size_only_at_stop(self):
+        self.record['file'] = {'locator': 'none (--no-file)', 'size_bytes': 0}
+        self.assertNotIn('Data size', str(discord.message(self.record, 'START')))
+        self.stop()
+        self.assertIn('No main file', str(discord.message(self.record, 'STOP')))
+        for size, expected in [(0, '0 B'), (1234567, '1.23 MB'), (2500000000, '2.50 GB'),
+                               (1260000000000, '1.26 TB'), ('UNBOUND', 'Unknown')]:
+            self.record['file'] = {'size_bytes': size}
+            self.assertEqual(discord.data_size(self.record), expected)
+
+    @patch.object(discord, 'post')
+    def test_pending_edit_after_close_and_restart(self, post):
+        directory = self.root / 'runlist'
+        directory.mkdir()
+        self.args[1] = str(directory)
+        self.entry = directory / self.entry.name
+        self.record['file'] = {'locator': 'source:/data/run000042.dat', 'sha256_state': 'pending'}
+        self.stop()
+        marker = self.root / '.daq-active'
+        marker.touch()
+        main = self.root / 'run000042.dat'
+        with main.open('wb') as stream:
+            stream.truncate(1500000)
+        post.side_effect = ['10', '11', '11']
+        with patch.object(sys, 'argv', self.args + ['--apply']):
+            discord.main()
+            self.assertEqual(post.call_count, 2)
+            self.assertIn('Pending', str(post.call_args.args[1]))
+            marker.unlink()
+            discord.main()
+            self.assertEqual(post.call_args.args[2], '11')
+            self.assertIn('1.50 MB', str(post.call_args.args[1]))
+            self.record['file'].update(sha256_state='done', size_bytes=1500000)
+            self.stop()
+            discord.main()
+        self.assertEqual(post.call_count, 3)
+
+    @patch.object(discord, 'post')
+    def test_late_runlist_size_without_main_file(self, post):
+        self.record['file'] = {'locator': 'source:/data/run000042.dat', 'sha256_state': 'pending'}
+        self.stop()
+        post.side_effect = ['10', '11', '11']
+        with patch.object(sys, 'argv', self.args + ['--apply']):
+            discord.main()
+            self.record['file'].update(sha256_state='done', size_bytes=12000000000)
+            self.stop()
+            discord.main()
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(post.call_args.args[2], '11')
+        self.assertIn('12.00 GB', str(post.call_args.args[1]))
+
+    @patch('http.client.HTTPSConnection')
+    def test_edit_request(self, connect):
+        conn = connect.return_value
+        response = conn.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"id":"11"}'
+        self.assertEqual(discord.post('/mock', {}, '11'), '11')
+        self.assertEqual(conn.request.call_args.args[:2], ('PATCH', '/mock/messages/11'))
