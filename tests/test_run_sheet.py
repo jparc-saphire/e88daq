@@ -167,3 +167,14 @@ class TestPersonalOAuth(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync.login(self.client, self.token, 'copy', 0)
         self.assertFalse(self.token.exists())
+
+    def test_forwarded_login(self):
+        with self.assertRaises(ValueError):
+            sync.login(self.client, self.token, 'copy', 0, login_port=0)
+        self.browser.assert_not_called()
+        sync.login(self.client, self.token, 'copy', 0, login_port=12345)
+        options = self.browser.call_args.kwargs
+        self.assertEqual(options['host'], 'localhost')
+        self.assertEqual(options['port'], 12345)
+        self.assertFalse(options['open_browser'])
+        self.assertIn('{url}', options['authorization_prompt_message'])
