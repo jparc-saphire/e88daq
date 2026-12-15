@@ -285,7 +285,11 @@ python3 run-control/run_discord.py "$RUNLIST" --first "$FIRST" --comments --webh
 ```
 
 START includes E88 and E16 run numbers and the start time in JST. STOP adds the end
-time, elapsed time and stop reason. Unknown E16 numbers are marked explicitly. Comments
+time, elapsed time, stop reason and main file size in decimal units. Filter output is excluded.
+A no-file run shows "No main file". The worker uses the recorded byte count or, while
+the digest is pending and the active marker is absent, metadata of the main file beside
+the run list. It never opens that file. A pending size is updated by editing the same
+STOP message. Unknown E16 numbers are marked explicitly. Comments
 are limited to one embed field and mentions are disabled. After downtime or for short
 runs both events can arrive together. Discord confirmation is recorded in SQLite after
 each post. Rewrites of completed run lists and restarts skip confirmed events.

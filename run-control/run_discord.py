@@ -52,11 +52,14 @@ class RateLimit(Exception):
     pass
 
 
-def post(path, payload):
+def post(path, payload, receipt=None):
     # No redirects, URL logging or automatic retries of POST.
     conn = http.client.HTTPSConnection('discord.com', timeout=12)
     try:
-        conn.request('POST', path + '?wait=true', json.dumps(payload),
+        if receipt is not None and not re.fullmatch('[0-9]+', receipt):
+            raise ValueError('Invalid Discord receipt')
+        method, target = ('POST', '?wait=true') if receipt is None else ('PATCH', '/messages/' + receipt)
+        conn.request(method, path + target, json.dumps(payload),
                      {'Content-Type': 'application/json', 'User-Agent': 'E88RunStatus/1.0'})
         response = conn.getresponse()
         body = response.read(65536)
@@ -70,7 +73,43 @@ def post(path, payload):
         conn.close()
 
 
-def message(record, event, comments=False):
+def data_size(record, directory=None):
+    """Use the run list first. Only inspect metadata of a closed main file."""
+    info = record.get('file') or {}
+    locator = info.get('locator', '')
+    if locator == 'none (--no-file)':
+        return 'No main file'
+    size = info.get('size_bytes')
+    if type(size) is not int or size < 0:
+        if info.get('sha256_state') != 'pending':
+            return 'Unknown'
+        name = f"run{record['run']['run_number']:06d}.dat"
+        if directory is None or not isinstance(locator, str) or not locator.endswith('/' + name):
+            return 'Pending'
+        # The hasher removes the active mark after close, before the slow digest.
+        # Never follow a locator from YAML or stat a file during acquisition.
+        try:
+            (directory.parent / '.daq-active').lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return 'Pending'
+        else:
+            return 'Pending'
+        try:
+            meta = (directory.parent / name).lstat()
+        except OSError:
+            return 'Pending'
+        if not stat.S_ISREG(meta.st_mode):
+            return 'Pending'
+        size = meta.st_size
+    for unit, divisor in (('TB', 10**12), ('GB', 10**9), ('MB', 10**6), ('kB', 1000)):
+        if size >= divisor:
+            return f'{size / divisor:.2f} {unit}'
+    return f'{size} B'
+
+
+def message(record, event, comments=False, size=None):
     values = fields(record)
     run = record['run']
     stopped = event == 'STOP'
@@ -97,6 +136,7 @@ def message(record, event, comments=False):
         else:
             add('Elapsed', 'Unknown')
         add('Stop reason', reason)
+        add('Data size (main)', size if size is not None else data_size(record))
     if comments:
         comment = values.get(6, '').strip() or '—'
         add('DAQ comment', comment if len(comment) <= 1024 else comment[:1023] + '…', False)
@@ -122,14 +162,41 @@ def scan(directory, first, seen, db, send, comments):
             key = (number, event)
             if db.execute('SELECT 1 FROM sent WHERE run=? AND event=?', key).fetchone():
                 continue
-            payload = message(record, event, comments)
+            size = data_size(record, directory) if event == 'STOP' else None
+            payload = message(record, event, comments, size)
             receipt = send(payload)
             if not receipt:
                 raise ValueError('Missing confirmation')
             with db:
                 db.execute('INSERT INTO sent VALUES (?, ?, ?)', (*key, receipt))
+                if size == 'Pending' and receipt != 'preview':
+                    db.execute('INSERT INTO pending_size VALUES (?)', (number,))
             print('run', number, event, 'confirmed' if receipt != 'preview' else 'preview', flush=True)
         seen[path] = version
+
+
+def update_sizes(directory, db, path, comments):
+    # Process edits after new notifications. Only edit messages posted as pending.
+    pending = db.execute("SELECT run, receipt FROM pending_size JOIN sent USING(run) WHERE event='STOP'").fetchall()
+    for number, receipt in pending:
+        entry = directory / f'run{number:06d}.yaml'
+        try:
+            record = yaml.safe_load(entry.read_text())
+            if fields(record)[1] != number or record['record']['status'] != 'COMPLETE':
+                continue
+            size = data_size(record, directory)
+            if size == 'Pending':
+                continue
+            if post(path, message(record, 'STOP', comments, size), receipt) != receipt:
+                raise ValueError('Unexpected edit receipt')
+        except RuntimeError as exc:
+            if exc.args != ('HTTP', 404):
+                raise
+            print('run', number, 'STOP no longer available', file=sys.stderr)
+        except FileNotFoundError:
+            continue
+        with db:
+            db.execute('DELETE FROM pending_size WHERE run=?', (number,))
 
 
 def run(args):
@@ -154,9 +221,12 @@ def run(args):
     db = sqlite3.connect(args.state if args.apply else ':memory:')
     try:
         db.execute('CREATE TABLE IF NOT EXISTS sent(run INTEGER, event TEXT, receipt TEXT, PRIMARY KEY(run,event))')
+        db.execute('CREATE TABLE IF NOT EXISTS pending_size(run INTEGER PRIMARY KEY)')
         while True:
             try:
                 scan(args.runlist, args.first, seen, db, send, args.comments)
+                if args.apply:
+                    update_sizes(args.runlist, db, path, args.comments)
                 delay = 5
             except Exception as exc:
                 if not args.watch:
