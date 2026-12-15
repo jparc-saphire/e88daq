@@ -80,8 +80,8 @@ def plan(rows, values, gid):
 SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
 
 
-def login(client, token, sheet_id, gid):
-    """Interactive setup on the user's computer. Do not run inside the watcher."""
+def login(client, token, sheet_id, gid, login_port=None):
+    """Run interactive setup locally or through a forwarded loopback port."""
     from google_auth_oauthlib.flow import InstalledAppFlow
     if token.exists():
         raise FileExistsError('Choose a new token path')
@@ -89,8 +89,13 @@ def login(client, token, sheet_id, gid):
     if 'installed' not in config:
         raise ValueError('Use a desktop OAuth client')
     flow = InstalledAppFlow.from_client_config(config, SCOPES, autogenerate_code_verifier=True)
-    creds = flow.run_local_server(port=0, prompt='select_account consent', access_type='offline',
-                                  timeout_seconds=300, authorization_prompt_message=None)
+    if login_port is not None and not 1 <= login_port <= 65535:
+        raise ValueError('Invalid login port')
+    remote = login_port is not None
+    creds = flow.run_local_server(
+        host='localhost', port=login_port or 0, open_browser=not remote,
+        prompt='select_account consent', access_type='offline', timeout_seconds=300,
+        authorization_prompt_message='Open in your local browser: {url}' if remote else None)
     if not creds.refresh_token or not creds.has_scopes(SCOPES):
         raise ValueError('Missing offline access or Sheets permission')
     # Keep the destination binding alongside the refresh credential. Never replace an existing file.
@@ -166,15 +171,18 @@ def main():
     auth.add_argument('--key', type=Path, help='Service account key')
     auth.add_argument('--token', type=Path, help='Private user token bound to this spreadsheet and tab')
     parser.add_argument('--login', type=Path, metavar='CLIENT_JSON', help='Authorize a new token and exit')
+    parser.add_argument('--login-port', type=int, help='Use a forwarded localhost port and print the login URL')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--watch', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', args.spreadsheet) or args.gid < 0:
         parser.error('Invalid spreadsheet ID or tab')
+    if args.login_port is not None and not args.login:
+        parser.error('--login-port requires --login')
     if args.login:
         if not args.token or args.apply or args.watch or args.runlist or args.first is not None:
             parser.error('Login needs --token and no run or write options')
-        login(args.login, args.token, args.spreadsheet, args.gid)
+        login(args.login, args.token, args.spreadsheet, args.gid, args.login_port)
         print('Authorization saved. No sheet data sent.')
         return
     if not args.runlist or not args.runlist.is_dir() or args.first is None or args.first < 0:
