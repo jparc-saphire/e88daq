@@ -172,9 +172,54 @@ class TestPersonalOAuth(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync.login(self.client, self.token, 'copy', 0, login_port=0)
         self.browser.assert_not_called()
-        sync.login(self.client, self.token, 'copy', 0, login_port=12345)
-        options = self.browser.call_args.kwargs
-        self.assertEqual(options['host'], 'localhost')
-        self.assertEqual(options['port'], 12345)
-        self.assertFalse(options['open_browser'])
-        self.assertIn('{url}', options['authorization_prompt_message'])
+        with patch.object(sync, 'forwarded_login', return_value=self.creds) as login:
+            sync.login(self.client, self.token, 'copy', 0, login_port=12345)
+            self.assertEqual(login.call_args.args[1], 12345)
+            self.browser.assert_not_called()
+
+    def test_stray_requests_before_consent(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from http.client import HTTPConnection
+        from queue import Queue
+        from urllib.parse import parse_qs, urlsplit
+        from google_auth_oauthlib.flow import InstalledAppFlow
+        from requests import Response
+
+        flow = InstalledAppFlow.from_client_secrets_file(
+            str(self.client), sync.SCOPES, autogenerate_code_verifier=True)
+        ready = Queue()
+        response = Response()
+        response.status_code = 200
+        response.request = Mock()
+        response._content = json.dumps(dict(access_token='mock', token_type='Bearer',
+                                            refresh_token='fresh', expires_in=3600)).encode()
+        with patch.object(flow.oauth2session, 'send', return_value=response) as send, \
+                patch('builtins.print', side_effect=lambda msg, **kw: ready.put(msg)), \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(sync.forwarded_login, flow, 0, 5)
+            start = urlsplit(ready.get(timeout=3).split()[-1])
+
+            def get(path, expected):
+                conn = HTTPConnection(start.hostname, start.port, timeout=2)
+                try:
+                    conn.request('GET', path)
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.status, expected)
+                    return reply.getheader('Location')
+                finally:
+                    conn.close()
+
+            url = get(start.path, 302)
+            args = parse_qs(urlsplit(url).query)
+            self.assertEqual(args['code_challenge_method'], ['S256'])
+            state = args['state'][0]
+            for path in ['/', '/favicon.ico', '/?code=old&state=other', '/?code=no_state',
+                         f'/?state={state}&state=no&code=bad', f'/?state={state}']:
+                get(path, 400)
+                send.assert_not_called()
+            get(f'/?code=good&state={state}', 200)
+            self.assertEqual(future.result(timeout=2).refresh_token, 'fresh')
+            send.assert_called_once()
+            body = parse_qs(send.call_args.args[0].body)
+            self.assertEqual(body['code'], ['good'])
+            self.assertEqual(body['code_verifier'], [flow.code_verifier])

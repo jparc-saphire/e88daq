@@ -2,13 +2,16 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 import fcntl
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+import secrets
 import stat
 from pathlib import Path
 import re
 import sys
 import time
+from urllib.parse import parse_qs
 
 import yaml
 
@@ -80,6 +83,67 @@ def plan(rows, values, gid):
 SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
 
 
+def forwarded_login(flow, port, timeout=300):
+    """Wait for this consent attempt even if unrelated requests arrive first."""
+    callback = None
+    start = '/start/' + secrets.token_urlsafe(16)
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 5
+
+        def log_message(self, *args):
+            pass  # Never log callback URLs.
+
+        def do_GET(self):
+            nonlocal callback
+            if self.headers.get('Host') != host:
+                self.send_error(400)
+                return
+            if self.path == start:
+                self.send_response(302)
+                self.send_header('Location', url)
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Referrer-Policy', 'no-referrer')
+                self.end_headers()
+                return
+            path, _, query = self.path.partition('?')
+            args = parse_qs(query, keep_blank_values=True)
+            if path != '/' or args.get('state') != [state]:
+                self.send_error(400, 'Unrelated request. Use the latest link in the SSH terminal.')
+                return
+            if 'error' in args:
+                callback = False
+                self.send_error(403, 'Authorization declined')
+                return
+            if len(args.get('code', [])) != 1 or not args['code'][0]:
+                self.send_error(400, 'Missing or ambiguous code')
+                return
+            # As in InstalledAppFlow, use HTTPS for oauthlib parsing only.
+            # Keep the original query intact for its independent state check.
+            callback = 'https://' + host + self.path
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(b'Response received. Check the SSH terminal for the result.')
+
+    with HTTPServer(('localhost', port), Handler) as server:
+        host = f'localhost:{server.server_port}'
+        flow.redirect_uri = f'http://{host}/'
+        url, state = flow.authorization_url(prompt='select_account consent', access_type='offline')
+        print(f'Open in your local browser: http://{host}{start}', flush=True)
+        deadline = time.monotonic() + timeout
+        while callback is None:
+            server.timeout = deadline - time.monotonic()
+            if server.timeout <= 0:
+                raise TimeoutError('No matching Google response. Start a new login.')
+            server.handle_request()
+    if not callback:
+        raise PermissionError('Google authorization declined')
+    flow.fetch_token(authorization_response=callback, timeout=30)
+    return flow.credentials
+
+
 def login(client, token, sheet_id, gid, login_port=None):
     """Run interactive setup locally or through a forwarded loopback port."""
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -91,11 +155,11 @@ def login(client, token, sheet_id, gid, login_port=None):
     flow = InstalledAppFlow.from_client_config(config, SCOPES, autogenerate_code_verifier=True)
     if login_port is not None and not 1 <= login_port <= 65535:
         raise ValueError('Invalid login port')
-    remote = login_port is not None
-    creds = flow.run_local_server(
-        host='localhost', port=login_port or 0, open_browser=not remote,
-        prompt='select_account consent', access_type='offline', timeout_seconds=300,
-        authorization_prompt_message='Open in your local browser: {url}' if remote else None)
+    if login_port is not None:
+        creds = forwarded_login(flow, login_port)
+    else:
+        creds = flow.run_local_server(port=0, prompt='select_account consent', access_type='offline',
+                                      timeout_seconds=300, authorization_prompt_message=None)
     if not creds.refresh_token or not creds.has_scopes(SCOPES):
         raise ValueError('Missing offline access or Sheets permission')
     # Keep the destination binding alongside the refresh credential. Never replace an existing file.
