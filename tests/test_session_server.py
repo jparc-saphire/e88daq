@@ -25,7 +25,10 @@ class SessionCommandTests(unittest.TestCase):
         for mode in ('main', 'filter', 'none'):
             self.assertEqual(m.recording_mode({'recording': [mode]}), mode)
         self.assertEqual(m.recording_mode({'no_file': ['1']}), 'none')
-        for bad in ({'recording': ['main', 'none']}, {'recording': ['unknown']},
+        self.assertEqual(m.recording_mode({}), 'filter')
+        self.assertEqual(m.recording_mode({'recording': ['filter'], 'save_main': ['1']}), 'main')
+        for bad in ({'recording': ['none'], 'save_main': ['1']}, {'save_main': ['1']},
+                    {'recording': ['filter'], 'save_main': ['1', '1']}, {'recording': ['main', 'none']}, {'recording': ['unknown']},
                     {'recording': ['filter'], 'no_file': ['1']}):
             with self.assertRaises(ValueError):
                 m.recording_mode(bad)
@@ -42,6 +45,16 @@ class SessionCommandTests(unittest.TestCase):
                        headers={'Content-Length': str(len(body)), 'Host': 'localhost', 'Origin': 'http://localhost'})
         m.Handler.do_POST(handler)
         handler.sessions.start.assert_called_once_with(18, True, 18, filter_only=True)
+        self.assertEqual(handler.send.call_args.args[0], 303)
+
+    def test_main_checkbox_submission(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+        body = b'run_number=18&proposed=18&recording=filter&save_main=1'
+        handler = Mock(path='/start', rfile=BytesIO(body),
+                       headers={'Content-Length': str(len(body)), 'Host': 'localhost', 'Origin': 'http://localhost'})
+        m.Handler.do_POST(handler)
+        handler.sessions.start.assert_called_once_with(18, False, 18, filter_only=False)
         self.assertEqual(handler.send.call_args.args[0], 303)
 
     def test_no_file_appended(self):
@@ -536,9 +549,11 @@ class InheritedFilterSettingsTests(unittest.TestCase):
             self.assertIsNone(s.previous_filter_settings())
             page = m.render(s)
             self.assertIn('as given by the session command', page)
-            self.assertEqual(page.count('name="recording"'), 3)
-            self.assertIn('value="main" checked', page)
-            self.assertIn('value="filter"', page)
+            self.assertEqual(page.count('name="recording"'), 2)
+            self.assertNotIn('value="main"', page)
+            self.assertIn('value="filter" autocomplete="off" checked', page)
+            self.assertIn('name="save_main" value="1" autocomplete="off">', page)
+            self.assertIn('B2TT-E16 and SC-OR + unbias 1/100', page)
             for name, rows in (('a', [{'time': 1, 'kind': 'sc', 'prescale': 100}]),
                                ('b', [{'time': 5, 'kind': 'scmrpc', 'prescale': 20}])):  # the first name of sc-mrpc
                 pathlib.Path(d, 'out', name).mkdir(parents=True)

@@ -195,8 +195,12 @@ def listening(hostport):
 
 
 def recording_mode(form):
-    if 'recording' not in form:  # previously served forms used a checkbox
-        return 'none' if form.get('no_file') == ['1'] else 'main'
+    if 'save_main' in form:
+        if form['save_main'] != ['1'] or form.get('recording') != ['filter'] or 'no_file' in form:
+            raise ValueError('select file recording before enabling the main file')
+        return 'main'
+    if 'recording' not in form:
+        return 'none' if form.get('no_file') == ['1'] else 'filter'
     modes = form['recording']
     if 'no_file' in form or len(modes) != 1 or modes[0] not in ('main', 'filter', 'none'):
         raise ValueError('select one recording mode')
@@ -642,6 +646,8 @@ fieldset{{margin:1rem 0;border:1px solid #ccd7e2;border-radius:6px;padding:.5rem
 legend{{font-weight:600}} .mode{{display:block;padding:.65rem;border-radius:4px;cursor:pointer}}
 .mode:has(:checked){{background:#e8f2ff;outline:1px solid #3269a8}}
 .mode span{{display:block;margin:.25rem 0 0 1.65rem}}
+.mode label{{cursor:pointer}} .save-main{{margin-left:1rem;font-size:.88rem;white-space:nowrap}}
+.mode:has(#save-main:checked) .filter-note,.mode:not(:has(#save-main:checked)) .main-note{{display:none}}
 input[type=number]{{width:8rem;font-size:1rem}} button{{font-size:1rem;padding:.3rem 1rem}}
 </style></head><body>
 <h1>E88 DAQ session</h1>
@@ -658,6 +664,17 @@ SCRIPT = '''<script>
   var input = document.getElementById('run_number'), proposed = document.getElementById('proposed');
   var hint = document.getElementById('run-hint');
   if (input) input.addEventListener('input', function () { edited = true; });
+  var main = document.getElementById('save-main');
+  if (main) {
+    var files = document.getElementById('record-files');
+    function updateMode() {
+      if (!files.checked) main.checked = false;
+      main.disabled = !files.checked;
+      document.getElementById('file-label').textContent = main.checked ? 'Main file' : 'Filter only';
+    }
+    document.getElementById('recording-mode').addEventListener('change', updateMode);
+    updateMode();
+  }
   function tick() {
     fetch('page-state.json', {cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
       if (!j) return;
@@ -746,20 +763,22 @@ says "prepare required"). Boards that are READY are not touched.</span>{done}</f
         if previous:
             kind, _, factor = previous.partition(':')
             off = ' <b class="bad">The filter is off: no side-output file is written.</b>' if kind == 'off' else ''
-            settings_note = (f'<span class="muted">Keep all frames. Previous filter settings: '
+            settings_note = (f'<span class="muted main-note">Keep all frames. Previous filter settings: '
                              f'<code>{esc(kind)}</code>, prescale <code>{esc(factor)}</code>. Change them in the controller.{off}</span>')
         else:
-            settings_note = '<span class="muted">Keep every time frame. The filter starts as given by the session command.</span>'
+            settings_note = '<span class="muted main-note">Keep every time frame. The filter starts as given by the session command.</span>'
         parts.append(f'''<form class="box" method="post" action="start">
 <label>Run number <input type="number" id="run_number" name="run_number" min="1" max="999999" required value="{proposed}"></label>
 <input type="hidden" id="proposed" name="proposed" value="{proposed}"> <span id="run-hint" class="muted"></span>
 <fieldset id="recording-mode"><legend>Recording mode</legend>
-<label class="mode"><input type="radio" name="recording" value="main" checked> <b>Save main file</b>
-{settings_note}</label>
-<label class="mode"><input type="radio" name="recording" value="filter"> <b>Filter only</b>
-<span class="muted">Start with b2tt-sc-qa, 10 workers, about 1% whole frames and timing records.</span>
-<span class="bad">No main file. Rejected hits cannot be recovered.</span></label>
-<label class="mode"><input type="radio" name="recording" value="none"> <b>Do not write data files</b>
+<div class="mode">
+<label><input type="radio" id="record-files" name="recording" value="filter" autocomplete="off" checked> <b id="file-label">Filter only</b></label>
+<label class="save-main"><input type="checkbox" id="save-main" name="save_main" value="1" autocomplete="off"> Save main file</label>
+<span class="muted filter-note">B2TT-E16 and SC-OR + unbias 1/100 &middot; 10 workers &middot; timing records</span>
+<span class="bad filter-note">No main file. Rejected hits cannot be recovered.</span>
+{settings_note}
+</div>
+<label class="mode"><input type="radio" name="recording" value="none" autocomplete="off"> <b>Do not write data files</b>
 <span class="muted">Monitoring only. No main file or filter output.</span></label>
 </fieldset>
 <button type="submit">Start session</button></form>''')
