@@ -288,11 +288,14 @@ python3 run-control/run_discord.py "$RUNLIST" --first "$FIRST" --comments --webh
 Both events include the filter and unbiased sampling factor recorded at run start.
 For example, `b2tt-sc-qa` with prescale 100 is displayed as `B2TT-E16 and SC-OR + unbias 1/100`.
 START includes E88 and E16 run numbers and the start time in JST. STOP adds the end
-time, elapsed time, stop reason and main file size in decimal units. Filter output is excluded.
-A no-file run shows "No main file". The worker uses the recorded byte count or, while
-the digest is pending and the active marker is absent, metadata of the main file beside
-the run list. It never opens that file. A pending size is updated by editing the same
-STOP message. Unknown E16 numbers are marked explicitly. Comments
+time, elapsed time, stop reason and total filtered data size in decimal units. The
+worker sums only the run's filter .dat files using the session suffix. It excludes
+the main file, marks, timing sidecars and worker summaries. It reads file metadata
+only after STOP and waits for the worker summaries and a two-second settling period.
+A pending size is updated on the same STOP message. Missing outputs are marked
+incomplete after five minutes. The filter-only QA preset expects ten workers.
+For older entries without a worker count outside this preset, the highest observed
+worker index determines the expected set. Unknown E16 numbers are marked explicitly. Comments
 are limited to one embed field and mentions are disabled. After downtime or for short
 runs both events can arrive together. Discord confirmation is recorded in SQLite after
 each post. Rewrites of completed run lists and restarts skip confirmed events.

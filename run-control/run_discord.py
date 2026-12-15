@@ -74,35 +74,53 @@ def post(path, payload, receipt=None):
 
 
 def data_size(record, directory=None):
-    """Use the run list first. Only inspect metadata of a closed main file."""
-    info = record.get('file') or {}
-    locator = info.get('locator', '')
-    if locator == 'none (--no-file)':
-        return 'No main file'
-    size = info.get('size_bytes')
-    if type(size) is not int or size < 0:
-        if info.get('sha256_state') != 'pending':
+    """Sum only completed filter .dat outputs, without reading their contents."""
+    settings = record.get('daq', {}).get('side_filter')
+    if not isinstance(settings, dict) or settings.get('kind_at_start') == 'off':
+        return 'Not recorded'
+    suffix = settings.get('suffix')
+    if not isinstance(suffix, str) or not re.fullmatch('[a-z0-9-]+', suffix):
+        return 'Unknown'
+    if directory is None or record['record']['status'] != 'COMPLETE':
+        return 'Pending'
+    now = time.time()
+    age = now - datetime.fromisoformat(record['run']['stop_time']).timestamp()
+    # The filter writes its summary before FileSink finishes the trailer.
+    if age < 2:
+        return 'Pending'
+    waiting = 'Pending' if age < 300 else 'Incomplete'
+    stem = f"run{record['run']['run_number']:06d}_{suffix}"
+    workers = settings.get('workers')
+    # Existing run lists omit the count. The filter-only QA preset uses ten.
+    if (workers is None and suffix == 'b2tt-sc-qa'
+            and record.get('file', {}).get('locator') == 'none (--no-file)'):
+        workers = 10
+    if workers is not None and (type(workers) is not int or not 1 <= workers <= 16):
+        return 'Unknown'
+    root = directory.parent
+    if workers is None:
+        # Other legacy sessions can use a single sink or numbered workers.
+        try:
+            indices = [i for i in range(1, 17)
+                       if any((root / f'{stem}-w{i}.{ext}').exists() for ext in ('summary.json', 'dat'))]
+        except OSError:
+            return waiting
+        workers = max(indices, default=1)
+        if indices and workers == 1:
+            return waiting
+    stems = [stem] if workers == 1 else [f'{stem}-w{i}' for i in range(1, workers + 1)]
+    size = 0
+    for name in stems:
+        try:
+            summary = (root / (name + '.summary.json')).lstat()
+            meta = (root / (name + '.dat')).lstat()
+        except OSError:
+            return waiting
+        if not stat.S_ISREG(summary.st_mode) or not stat.S_ISREG(meta.st_mode):
             return 'Unknown'
-        name = f"run{record['run']['run_number']:06d}.dat"
-        if directory is None or not isinstance(locator, str) or not locator.endswith('/' + name):
-            return 'Pending'
-        # The hasher removes the active mark after close, before the slow digest.
-        # Never follow a locator from YAML or stat a file during acquisition.
-        try:
-            (directory.parent / '.daq-active').lstat()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return 'Pending'
-        else:
-            return 'Pending'
-        try:
-            meta = (directory.parent / name).lstat()
-        except OSError:
-            return 'Pending'
-        if not stat.S_ISREG(meta.st_mode):
-            return 'Pending'
-        size = meta.st_size
+        if summary.st_size == 0 or now - meta.st_mtime < 2:
+            return waiting
+        size += meta.st_size
     for unit, divisor in (('TB', 10**12), ('GB', 10**9), ('MB', 10**6), ('kB', 1000)):
         if size >= divisor:
             return f'{size / divisor:.2f} {unit}'
@@ -156,7 +174,7 @@ def message(record, event, comments=False, size=None):
         else:
             add('Elapsed', 'Unknown')
         add('Stop reason', reason)
-        add('Data size (main)', size if size is not None else data_size(record))
+        add('Data size (filtered)', size if size is not None else data_size(record))
     add('Filter', filter_label(record), False)
     if comments:
         comment = values.get(6, '').strip() or '—'
