@@ -529,7 +529,7 @@ for a fresh one. It reports the signed age on stderr. EOF after a dropped
 frame returns an error. Malformed input, a sender error or a lost connection
 still requires a manual restart. The private cache uses atomic replacement
 without per-frame fsync. Check controller state manually after a gap.
-Resuming delivery does not rearm tracking. A disconnected receiver leaves the last file to expire. A blocked
+A checked controller rechecks both runs when delivery resumes. A disconnected receiver leaves the last file to expire. A blocked
 connection can hold the writer lock until it closes. Configure the session
 server with E16_SOURCE=export and E16_STATUS_FILE pointing to the received
 status.json. Never run both publishers against the same file.
