@@ -104,6 +104,20 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --webhook <file> --apply --test-post
   python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --webhook <file> --apply
   ```
+- `monitor/scaler_discord.py` (posting as "AMANEQ scaler monitor") posts jumps of the scaler rate per detector
+  plane to a Discord channel. It reads only the collector's metrics and the run mark, sums the rates of the mapped
+  channels of each plane (`e88_amaneq_channel_info{mapped="1"}`) and keeps one-minute means. The typical value of a
+  plane is the median of its one-minute means taken during runs over the last 24 hours, kept in a state file across
+  restarts (an hour of runs is needed before it is used). A plane is reported when, for two minutes in a row, its
+  mean is above 1 kHz and either more than three times the typical value or more than twice the mean of the
+  previous ten minutes while that mean was at least half the typical value (a plane coming back with the beam is
+  not a jump). Alarms are posted only during a run or within an hour after one; planes starting in the same minute
+  share a message, and one message reports a plane back after ten quiet minutes. All factors are options.
+
+  ```sh
+  python3 amaneq/monitor/scaler_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --state <file>
+  python3 amaneq/monitor/scaler_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --state <file> --webhook <file> --apply
+  ```
 - The SEM reader is stricter than the scaler reader, because a mezzanine that does not answer a bus-bridge request
   blocks the RBCP of the whole board until a power cycle. It checks every address against a fixed allow list before
   sending (the bus-bridge write command cannot be built; the only writes are the base FPGA's bridge transmit and
