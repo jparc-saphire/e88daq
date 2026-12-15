@@ -21,6 +21,7 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 JST = timezone(timedelta(hours=9))
+NAME = 'AMANEQ SEU monitor'   # sender name shown in Discord and title of the messages
 ALARM = re.compile(r'^e88_amaneq_sem_alarm\{([^}]*)\} (\S+)$')
 LABEL = re.compile(r'(\w+)="([^"]*)"')
 
@@ -82,7 +83,7 @@ class Notifier:
             self.since[name] = now
         if not raised:
             if self.since:
-                text = 'AMANEQ SEM: the uncorrectable alarm is cleared on ' + ', '.join(sorted(self.since)) + '.'
+                text = f'**{NAME}**: the SEM uncorrectable alarm is cleared on ' + ', '.join(sorted(self.since)) + '.'
                 if self.send(text):
                     self.since, self.last_post = {}, None
                     return text
@@ -92,7 +93,7 @@ class Notifier:
         due = self.last_post is None or now - self.last_post >= self.intervals[running]
         if not (new or due):
             return None
-        lines = [f'**AMANEQ SEM uncorrectable error** ({"DAQ running" if running else "DAQ stopped"})']
+        lines = [f'**{NAME}: SEM uncorrectable error** ({"DAQ running" if running else "DAQ stopped"})']
         lines += [f'- {name}: since {clock(self.since[name])}' for name in sorted(raised)]
         lines.append('The FPGA needs a reconfiguration. Nothing is done to the board automatically. '
                      f'Repeats every {self.intervals[running] // 60} min while the alarm stays.')
@@ -130,7 +131,7 @@ def main(argv=None):
         if time.time() < hold[0]:
             return False
         try:
-            discord.post(path, {'content': text, 'allowed_mentions': {'parse': []}})
+            discord.post(path, {'content': text, 'username': NAME, 'allowed_mentions': {'parse': []}})
             return True
         except discord.RateLimit as wait:
             hold[0] = time.time() + wait.args[0]
@@ -139,7 +140,7 @@ def main(argv=None):
         return False
 
     if a.test_post:
-        return 0 if send('AMANEQ SEM notifier: test message. Uncorrectable SEM alarms will be posted here.') else 1
+        return 0 if send(f'**{NAME}**: test message. SEM uncorrectable alarms will be posted here.') else 1
     notifier = Notifier(send, a.running_interval, a.stopped_interval)
     failing = False
     while True:
