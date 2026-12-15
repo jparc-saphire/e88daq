@@ -116,3 +116,54 @@ class TestSheet(unittest.TestCase):
             sync.scan(self.directory / 'runlist', 11, seen, self.sheet, True)
         self.assertEqual(self.writes, [1, 3, 2, 6, 4])
         self.assertEqual(self.rows[3]['values'][2]['formattedValue'], '33')
+
+
+class TestPersonalOAuth(unittest.TestCase):
+    def setUp(self):
+        try:
+            from google_auth_oauthlib.flow import InstalledAppFlow
+            from google.oauth2.credentials import Credentials
+        except ImportError:
+            self.skipTest('Optional Google OAuth libraries unavailable')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.token = Path(tmp.name) / 'token.json'
+        self.client = Path(tmp.name) / 'client.json'
+        self.client.write_text(json.dumps({'installed': {
+            'client_id': 'mock', 'client_secret': 'dummy',
+            'auth_uri': 'https://example.org/auth', 'token_uri': 'https://example.org/token'}}))
+        self.creds = Credentials(token='temporary', refresh_token='refresh', client_id='mock',
+                                 client_secret='dummy', token_uri='https://oauth2.googleapis.com/token',
+                                 scopes=sync.SCOPES)
+        local = patch.object(InstalledAppFlow, 'run_local_server', return_value=self.creds)
+        self.browser = local.start()
+        self.addCleanup(local.stop)
+
+    def test_private_login_and_refresh(self):
+        sync.login(self.client, self.token, 'copy', 0)
+        self.assertEqual(self.token.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.browser.call_args.kwargs['access_type'], 'offline')
+        sheet = sync.Sheet('copy', 0, token=self.token)
+        self.addCleanup(sheet.client.close)
+        with patch('google.oauth2.reauth.refresh_grant',
+                   return_value=('renewed', 'refresh', None, {}, None)) as grant:
+            sheet.client.credentials.refresh(Mock())
+            self.assertEqual(sheet.client.credentials.token, 'renewed')
+            grant.assert_called_once()
+
+    def test_reject_other_sheet_tab_or_public_token(self):
+        sync.login(self.client, self.token, 'copy', 0)
+        for dest in [('other', 0), ('copy', 1)]:
+            with self.assertRaises(ValueError):
+                sync.user_credentials(self.token, *dest)
+        self.token.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            sync.user_credentials(self.token, 'copy', 0)
+        with self.assertRaises(FileExistsError):
+            sync.login(self.client, self.token, 'other', 0)
+
+    def test_no_refresh_no_file(self):
+        self.browser.return_value = Mock(refresh_token=None)
+        with self.assertRaises(ValueError):
+            sync.login(self.client, self.token, 'copy', 0)
+        self.assertFalse(self.token.exists())

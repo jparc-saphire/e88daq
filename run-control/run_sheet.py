@@ -2,6 +2,9 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 import fcntl
+import json
+import os
+import stat
 from pathlib import Path
 import re
 import sys
@@ -74,14 +77,47 @@ def plan(rows, values, gid):
     return index + 1, requests
 
 
+SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
+
+
+def login(client, token, sheet_id, gid):
+    """Interactive setup on the user's computer. Do not run inside the watcher."""
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    if token.exists():
+        raise FileExistsError('Choose a new token path')
+    config = json.loads(client.read_text())
+    if 'installed' not in config:
+        raise ValueError('Use a desktop OAuth client')
+    flow = InstalledAppFlow.from_client_config(config, SCOPES, autogenerate_code_verifier=True)
+    creds = flow.run_local_server(port=0, prompt='select_account consent', access_type='offline',
+                                  timeout_seconds=300, authorization_prompt_message=None)
+    if not creds.refresh_token or not creds.has_scopes(SCOPES):
+        raise ValueError('Missing offline access or Sheets permission')
+    # Keep the destination binding alongside the refresh credential. Never replace an existing file.
+    payload = dict(spreadsheet=sheet_id, gid=gid, credentials=json.loads(creds.to_json()))
+    with os.fdopen(os.open(token, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+        json.dump(payload, stream)
+
+
+def user_credentials(token, sheet_id, gid):
+    from google.oauth2.credentials import Credentials
+    info = token.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError('Use a private token file owned by the current user (chmod 600)')
+    payload = json.loads(token.read_text())
+    if (payload['spreadsheet'], payload['gid']) != (sheet_id, gid):
+        raise ValueError('The authorized spreadsheet or tab does not match')
+    return Credentials.from_authorized_user_info(payload['credentials'], scopes=SCOPES)
+
+
 class Sheet:
-    def __init__(self, sheet_id, gid, key):
+    def __init__(self, sheet_id, gid, key=None, token=None):
         from google.auth.transport.requests import AuthorizedSession
-        from google.oauth2.service_account import Credentials
-        if not re.fullmatch(r'[a-zA-Z0-9_-]+', sheet_id):
-            raise ValueError('Invalid spreadsheet ID')
-        creds = Credentials.from_service_account_file(
-            key, scopes=['https://www.googleapis.com/auth/spreadsheets'])
+        if token is not None:
+            creds = user_credentials(token, sheet_id, gid)
+        else:
+            from google.oauth2.service_account import Credentials
+            creds = Credentials.from_service_account_file(key, scopes=SCOPES)
         self.client = AuthorizedSession(creds)
         self.url = 'https://sheets.googleapis.com/v4/spreadsheets/' + sheet_id
         self.gid = gid
@@ -122,19 +158,30 @@ def scan(directory, first, seen, sheet, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('runlist', type=Path)
-    parser.add_argument('--first', type=int, required=True)
+    parser.add_argument('runlist', type=Path, nargs='?')
+    parser.add_argument('--first', type=int)
     parser.add_argument('--spreadsheet', required=True)
     parser.add_argument('--gid', type=int, default=0)
-    parser.add_argument('--key', required=True)
+    auth = parser.add_mutually_exclusive_group(required=True)
+    auth.add_argument('--key', type=Path, help='Service account key')
+    auth.add_argument('--token', type=Path, help='Private user token bound to this spreadsheet and tab')
+    parser.add_argument('--login', type=Path, metavar='CLIENT_JSON', help='Authorize a new token and exit')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--watch', action='store_true')
     args = parser.parse_args()
-    if not args.runlist.is_dir() or args.first < 0:
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', args.spreadsheet) or args.gid < 0:
+        parser.error('Invalid spreadsheet ID or tab')
+    if args.login:
+        if not args.token or args.apply or args.watch or args.runlist or args.first is not None:
+            parser.error('Login needs --token and no run or write options')
+        login(args.login, args.token, args.spreadsheet, args.gid)
+        print('Authorization saved. No sheet data sent.')
+        return
+    if not args.runlist or not args.runlist.is_dir() or args.first is None or args.first < 0:
         parser.error('Check the runlist directory and first run')
-    sheet = Sheet(args.spreadsheet, args.gid, args.key)
+    sheet = Sheet(args.spreadsheet, args.gid, args.key, args.token)
     seen = {}
-    with open(args.key, 'rb') as lock:
+    with open(args.key or args.token, 'rb') as lock:
         if args.apply:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while True:

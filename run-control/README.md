@@ -208,18 +208,38 @@ export is fresh (within three seconds) and RUNNING. Otherwise it stays UNBOUND.
 An independent worker can mirror run list entries in either recording mode. It never opens
 the data files or sends snapshots. No Google credentials are needed by the DAQ.
 
-1. Enable the Sheets API in a Google Cloud project and create a dedicated service account
-   without project roles. Share **only the test copy** with its email as Editor. Keep the copy
-   restricted. If permitted, store its JSON key outside the repository with owner-only access.
-2. In a separate virtual environment install PyYAML and 'google-auth[requests]'.
-   Set RUNLIST to the runlist directory, COPY_ID to the spreadsheet ID, KEY to the key path,
-   and FIRST to the first run approved for export. Use the numeric tab ID for --gid.
-3. Preview a synthetic run list against the copy first. A preview reads the sheet only
-   if there is a matching local entry. It prints counts without sending the run fields.
-   Check the row before enabling writes.
+Enable the Sheets API in Google Cloud. Choose one authentication method.
+Keep COPY_ID (the spreadsheet ID), the tab ID (--gid) and credential paths outside Git.
+
+**Personal account.** Use a private Linux account with a local browser and read access to
+the run list. Never leave personal credentials on a shared DAQ login. Install PyYAML and
+google-auth-oauthlib in a separate virtual environment. Configure the OAuth consent screen,
+add the user as a test user for external testing and download a Desktop app OAuth client
+JSON as CLIENT. Set TOKEN to a new path in a private directory outside the checkout.
 
 ```sh
-python3 run-control/run_sheet.py "$RUNLIST" --first "$FIRST" --spreadsheet "$COPY_ID" --gid 0 --key "$KEY"
+python3 run-control/run_sheet.py --spreadsheet "$COPY_ID" --gid 0 --login "$CLIENT" --token "$TOKEN"
+```
+
+Select the intended editor account in the browser. This setup step does not read or write
+the spreadsheet. The token file is private to the OS user and includes the destination ID
+and tab. The worker rejects other destinations. This is an application check only. The
+Google Sheets scope allows access to all spreadsheets available to the account. Protect
+the file accordingly. The Google client refreshes access automatically while the grant
+remains valid. External projects in Testing have a seven-day refresh token lifetime for
+this scope. If revoked or expired, authorize again to a new path and restart the worker.
+See [Google's expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration).
+
+**Service account.** Alternatively, share only the copy with a dedicated service account
+as Editor. Keep its key private outside Git and use --key instead of --token below.
+
+**Preview.** Set RUNLIST to the runlist directory and FIRST to the first run approved
+for export. Preview a synthetic run list against the copy first. A preview reads the
+sheet only if there is a matching local entry. It prints counts without sending the run
+fields. Check the row before enabling writes.
+
+```sh
+python3 run-control/run_sheet.py "$RUNLIST" --first "$FIRST" --spreadsheet "$COPY_ID" --gid 0 --token "$TOKEN"
 ```
 
 Append --apply for one pass or --apply --watch to check for changes every five seconds.
