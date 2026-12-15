@@ -92,6 +92,17 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   `..._board_stopped{board}`; raw readings go to daily `amaneq-sem-*.jsonl` files. A raised alarm is also printed
   on standard error. Nothing is done to the board: an uncorrectable error needs a reconfiguration (`../run-control/daqctl.py reconfig`), which is an
   operator decision.
+- `monitor/sem_discord.py` posts the SEM uncorrectable alarm to a Discord channel. It reads only the collector's
+  metrics and the DAQ run mark `<data dir>/.daq-active`, and never accesses a board. While an FPGA reports the
+  alarm it posts a message, repeated every minute while a run is being taken and every five minutes otherwise
+  (`--running-interval`, `--stopped-interval`); a newly raised FPGA is posted at once, and one message reports the
+  clear. An FPGA the collector did not report is kept as raised. Mentions are disabled. The webhook file is the one
+  written by `../run-control/run_discord.py --configure`. Without `--apply` the messages are only printed:
+
+  ```sh
+  python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --once
+  python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --webhook <file> --apply
+  ```
 - The SEM reader is stricter than the scaler reader, because a mezzanine that does not answer a bus-bridge request
   blocks the RBCP of the whole board until a power cycle. It checks every address against a fixed allow list before
   sending (the bus-bridge write command cannot be built; the only writes are the base FPGA's bridge transmit and

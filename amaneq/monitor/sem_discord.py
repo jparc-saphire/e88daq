@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Notify a Discord channel while an AMANEQ FPGA reports a SEM uncorrectable error.
+
+Reads only the metrics of the scaler collector (amaneq-monitor.py with a `sem` section) and the run mark of the DAQ
+(<data dir>/.daq-active). It never accesses a board. While any FPGA reports the uncorrectable alarm, it posts a
+message, then repeats it every --running-interval seconds while a run is being taken and every --stopped-interval
+seconds otherwise. A newly raised FPGA is posted at once, and one message reports that all alarms are cleared.
+Nothing is done to the boards: an uncorrectable error needs a reconfiguration, which is an operator decision.
+
+Without --apply the messages are only printed. The webhook file is the one written by
+`run-control/run_discord.py --configure` (a private file owned by this user).
+"""
+import argparse
+from datetime import datetime, timedelta, timezone
+import importlib.util
+from pathlib import Path
+import re
+import sys
+import time
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+JST = timezone(timedelta(hours=9))
+ALARM = re.compile(r'^e88_amaneq_sem_alarm\{([^}]*)\} (\S+)$')
+LABEL = re.compile(r'(\w+)="([^"]*)"')
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _discord():
+    sys.path.insert(0, str(HERE.parent.parent / 'run-control'))
+    return _load('run_discord', HERE.parent.parent / 'run-control' / 'run_discord.py')
+
+
+def _runrecord():
+    sys.path.insert(0, str(HERE.parent.parent / 'nestdaq' / 'lib'))
+    return _load('runrecord', HERE.parent.parent / 'nestdaq' / 'lib' / 'runrecord.py')
+
+
+def uncorrectable(text):
+    """({'board/fpga'} with the uncorrectable alarm at 1, {'board/fpga'} with the alarm reported at all).
+
+    The collector reports the alarm only for an FPGA it has just read; a missing alarm is not a cleared one.
+    """
+    raised, seen = set(), set()
+    for line in text.splitlines():
+        m = ALARM.match(line)
+        if not m:
+            continue
+        labels = dict(LABEL.findall(m.group(1)))
+        if labels.get('alarm') == 'uncorrectable':
+            name = labels['board'] + '/' + labels['fpga']
+            seen.add(name)
+            if float(m.group(2)) == 1:
+                raised.add(name)
+    return raised, seen
+
+
+def clock(t):
+    return datetime.fromtimestamp(t, JST).strftime('%m-%d %H:%M:%S JST')
+
+
+class Notifier:
+    """Decides what to post from (time, raised FPGAs, run state). send(text) returns True when the post went out."""
+
+    def __init__(self, send, running_interval=60, stopped_interval=300):
+        self.send = send
+        self.intervals = {True: running_interval, False: stopped_interval}
+        self.since = {}          # FPGA -> first time seen raised
+        self.last_post = None    # time of the last alarm post that went out
+
+    def step(self, now, raised, running, seen=None):
+        if seen is not None:   # an FPGA raised before and not reported now stays raised
+            raised = raised | (set(self.since) - seen)
+        new = raised - set(self.since)
+        for name in new:
+            self.since[name] = now
+        if not raised:
+            if self.since:
+                text = 'AMANEQ SEM: the uncorrectable alarm is cleared on ' + ', '.join(sorted(self.since)) + '.'
+                if self.send(text):
+                    self.since, self.last_post = {}, None
+                    return text
+            return None
+        for name in set(self.since) - raised:
+            del self.since[name]
+        due = self.last_post is None or now - self.last_post >= self.intervals[running]
+        if not (new or due):
+            return None
+        lines = [f'**AMANEQ SEM uncorrectable error** ({"DAQ running" if running else "DAQ stopped"})']
+        lines += [f'- {name}: since {clock(self.since[name])}' for name in sorted(raised)]
+        lines.append('The FPGA needs a reconfiguration. Nothing is done to the board automatically. '
+                     f'Repeats every {self.intervals[running] // 60} min while the alarm stays.')
+        text = '\n'.join(lines)
+        if self.send(text):
+            self.last_post = now
+            return text
+        return None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--metrics', required=True, help='metrics URL of the collector (http://<listen>/metrics)')
+    ap.add_argument('--data-dir', required=True, help='DAQ data directory holding the .daq-active run mark')
+    ap.add_argument('--webhook', help='private webhook file (needed with --apply)')
+    ap.add_argument('--running-interval', type=int, default=60)
+    ap.add_argument('--stopped-interval', type=int, default=300)
+    ap.add_argument('--poll', type=float, default=10)
+    ap.add_argument('--once', action='store_true', help='check once and exit')
+    ap.add_argument('--apply', action='store_true', help='post to Discord (otherwise print only)')
+    a = ap.parse_args(argv)
+    runrecord = _runrecord()
+    if a.apply:
+        if not a.webhook:
+            ap.error('--apply needs --webhook')
+        discord = _discord()
+        path = discord.read_webhook(Path(a.webhook))
+    hold = [0.0]
+
+    def send(text):
+        if not a.apply:
+            print(text, flush=True)
+            return True
+        if time.time() < hold[0]:
+            return False
+        try:
+            discord.post(path, {'content': text, 'allowed_mentions': {'parse': []}})
+            return True
+        except discord.RateLimit as wait:
+            hold[0] = time.time() + wait.args[0]
+        except Exception as error:   # keep watching; the next step retries
+            print(f'#W: sem-discord: post failed: {type(error).__name__}', file=sys.stderr, flush=True)
+        return False
+
+    notifier = Notifier(send, a.running_interval, a.stopped_interval)
+    failing = False
+    while True:
+        try:
+            text = urllib.request.urlopen(a.metrics, timeout=5).read().decode()
+            if failing:
+                print('#I: sem-discord: metrics readable again', file=sys.stderr, flush=True)
+            failing = False
+            raised, seen = uncorrectable(text)
+            notifier.step(time.time(), raised, runrecord.daq_active(a.data_dir) is not None, seen)
+        except OSError as error:
+            if not failing:
+                print(f'#W: sem-discord: metrics unreadable: {error}', file=sys.stderr, flush=True)
+            failing = True
+        if a.once:
+            return 0
+        time.sleep(a.poll)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
