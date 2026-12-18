@@ -464,8 +464,12 @@ carries the stream. During continuous transmission the sender waits for
 a new sample if the heartbeat is stale or in the future, the state or start
 time changes during the read, a running device lacks a start time, or the
 timestamp regresses. It emits no data during that gap. A single read
-still fails immediately. Missing or malformed heartbeats and unsupported
-states remain errors. The receiver drops expired or future frames and waits
+still fails immediately. When the state ID is missing, malformed or outside
+11 and 12, the continuous sender keeps the SSH stream open and retries
+at the normal one-second cadence. It sends no substitute state or run
+number. The last snapshot still expires. Once the state is recognized,
+missing or malformed run numbers and heartbeats remain errors.
+The receiver drops expired or future frames and waits
 for a fresh one. It reports the signed age on stderr. EOF after a dropped
 frame returns an error. Malformed input, a sender error or a lost connection
 still requires a manual restart. The private cache uses atomic replacement

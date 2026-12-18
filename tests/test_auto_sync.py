@@ -773,3 +773,41 @@ loop.run('test');
         self.assertEqual([(s['state'], s['run']) for s in samples], [('STOPPED', 42), ('RUNNING', 43)])
         self.assertEqual(samples[-1]['updated_ns'], int(fresh[2]))
         self.assertIn('Publishing resumed after 3 skipped', err.getvalue())
+
+    def test_stream_survives_unavailable_trigger_builder_states(self):
+        import e16_status
+        import io
+        import json
+        import sys
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest.mock import patch
+        env = {f'E16_{group}_{name}': value for group in ('METRICS', 'RUN')
+               for name, value in [('HOST', 'localhost'), ('PORT', '1'), ('DB', '0')]}
+        now = 1700000000000000000
+        stamp = str(now).encode()
+        replies = []
+
+        def sample(state, run, start=None, heartbeat=None):
+            metrics = [state, start, heartbeat]
+            replies.extend([metrics, [run], metrics])
+
+        sample(b'11', b'41', heartbeat=stamp)
+        sample(b'15', b'41')
+        sample(None, None)
+        sample(b'invalid', b'42')
+        sample(b'3', b'42')
+        sample(b'12', b'43', b'new', str(now-5_000_000_000).encode())
+        sample(b'12', b'43', b'new', stamp)
+        replies.append(BrokenPipeError())
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['sender', '--stream']), \
+                patch.object(e16_status.redis_lite, 'commands', side_effect=replies), \
+                patch.object(e16_status.time, 'time_ns', return_value=now), \
+                patch.object(e16_status.time, 'monotonic', return_value=1.0), \
+                patch.object(e16_status.time, 'sleep') as sleep, redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(e16_status.main(), 1)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(1.0,)] * 7)
+        samples = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([(s['state'], s['run']) for s in samples], [('STOPPED', 41), ('RUNNING', 43)])
+        self.assertIn('state-id 15', err.getvalue())
+        self.assertIn('Publishing resumed after 5 skipped', err.getvalue())
