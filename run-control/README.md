@@ -407,8 +407,22 @@ the time immediately before the first successful Redis read. Both samples
 must agree on state and start time and the read must finish within three
 seconds. This proves only that Redis returned READY. A retained READY
 value can outlive its producer. Verify publisher liveness independently
-before arming. RUNNING always requires fresh process metrics. Test with
+before arming. RUNNING requires fresh process metrics. Test with
 `python3 e16_status.py --stream --once` on the sender before forwarding.
+
+For RUNNING, the default `E16_RUNNING_CLOCK=heartbeat` checks the metrics
+heartbeat. If its clock has a persistent offset, the producer can opt into
+`E16_RUNNING_CLOCK=timeseries` after verifying that the state series uses
+Redis insertion time, that Redis and the producer clocks agree and that
+the producer uses the device's local time zone. For cron, set this option
+in the `redis` object of the private sender configuration. This mode reads
+`TS.GET ts:TrgBuilder-0:state-id` between the two state reads. It requires
+a matching RUNNING point after the run start second and at most three
+seconds old. The sender forwards that point's millisecond timestamp in
+nanoseconds. An unavailable, inconsistent, future or expired point yields
+no sample. The original heartbeat must still be present, well formed and
+nonfuture. Redis timestamps indicate ingestion time. Verify that metrics
+are delivered promptly and never replayed before enabling tracking.
 
 ### Publish status over an existing NFS share
 
