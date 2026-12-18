@@ -387,3 +387,44 @@ class SyncTests(unittest.TestCase):
         self.assertEqual([(s['state'], s['run']) for s in samples], [('STOPPED', 41), ('RUNNING', 43)])
         self.assertIn('state-id 15', err.getvalue())
         self.assertIn('Publishing resumed after 5 skipped', err.getvalue())
+
+    def test_running_timeseries_clock(self):
+        import e16_status
+        from unittest.mock import patch
+        env = {f'E16_{group}_{name}': value for group in ('METRICS', 'RUN')
+               for name, value in [('HOST', 'localhost'), ('PORT', '1'), ('DB', '0')]}
+        env.update(E16_RUNNING_CLOCK='timeseries', E16_READY_CLOCK='observation')
+        now = 1800000000000000000
+        ms = now // 1000000
+        def start(seconds):
+            return e16_status.time.strftime('%Y-%m-%dT%H:%M:%S',
+                e16_status.time.localtime(now//10**9-seconds)).encode()
+        run = [b'12', start(60), str(now-5648000000).encode()]
+        ready = [b'11', start(60), run[2]]
+        def sample(ts, before=run, after=run):
+            replies = [before, [b'42']]
+            if before[0] == b'12':
+                replies.append([ts] if not isinstance(ts, Exception) else ts)
+            replies.append(after)
+            with patch.object(e16_status.redis_lite, 'commands', side_effect=replies) as commands, \
+                    patch.object(e16_status.time, 'time_ns', return_value=now):
+                result = e16_status.e16_snapshot(env)
+                if before[0] == b'12':
+                    self.assertEqual(commands.call_args_list[2].args[1], [('TS.GET', 'ts:TrgBuilder-0:state-id')])
+                return result
+        fresh = [ms-619, b'12']
+        self.assertEqual(sample(fresh), dict(state='RUNNING', run=42,
+                         updated_ns=now-619000000, start=run[1].decode()))
+        self.assertEqual(sample([ms-3000, b'12'])['updated_ns'], now-3000000000)
+        self.assertEqual(sample(None, ready, ready)['updated_ns'], now)
+        for ts in (None, [], [ms], [ms,b'11'], [ms,b'bad'], [str(ms),b'12'],
+                   [ms-3001,b'12'], [ms+1,b'12'], e16_status.redis_lite.RedisError('missing key')):
+            with self.subTest(ts=ts), self.assertRaises(e16_status.PendingSnapshot):
+                sample(ts)
+        with self.assertRaises(e16_status.PendingSnapshot):
+            sample(fresh, after=ready)
+        recent = [b'12', start(1), run[2]]
+        with self.assertRaises(e16_status.PendingSnapshot):
+            sample([ms-1500,b'12'], recent, recent)
+        with self.assertRaises(e16_status.PendingSnapshot):
+            sample([ms-3001,b'12'], run[:2]+[str(now).encode()], run[:2]+[str(now).encode()])

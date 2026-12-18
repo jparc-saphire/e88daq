@@ -1,5 +1,6 @@
 """Read trigger-builder metrics and publish one atomic snapshot per second."""
 import argparse
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -41,9 +42,18 @@ def e16_snapshot(env):
         return read('METRICS', [('HGET', key, 'TrgBuilder-0') for key in
                                 ('metrics:state-id', 'metrics:start_time', heartbeat_key)])
 
+    clock = env.get('E16_RUNNING_CLOCK', 'heartbeat')
+    if clock not in ('heartbeat', 'timeseries'):
+        raise SnapshotError('invalid E16_RUNNING_CLOCK')
     observed = time.time_ns()
     before = metrics()
     number, = read('RUN', [('GET', 'run_info:latest_run_number')])
+    use_series = before[0] == b'12' and clock == 'timeseries'
+    if use_series:
+        try:
+            point, = read('METRICS', [('TS.GET', 'ts:TrgBuilder-0:state-id')])
+        except redis_lite.RedisError:
+            raise PendingSnapshot('TrgBuilder-0 state series unavailable') from None
     state, start, heartbeat = metrics()
     if before[:2] != [state, start]:
         raise PendingSnapshot('state or start_time changed during sampling')
@@ -71,10 +81,27 @@ def e16_snapshot(env):
     if (state == b'11' and env.get('E16_READY_CLOCK') == 'observation'
             and heartbeat_key == 'metrics:last-update-ns' and 10**18 <= stamp <= now):
         stamp = observed
+    if use_series:
+        # Use the Redis insertion timestamp, never the local read time.
+        if (not isinstance(point, list) or len(point) != 2 or type(point[0]) is not int
+                or point[1] != state):
+            raise PendingSnapshot('TrgBuilder-0 state series missing or inconsistent')
+        if not 0 < stamp <= now:
+            raise PendingSnapshot('TrgBuilder-0 heartbeat invalid or in the future')
+        stamp = point[0] * 1_000_000
+        try:
+            began = datetime.strptime((start or b'').decode('ascii'), '%Y-%m-%dT%H:%M:%S')
+            first_second = int(began.timestamp())
+        except (ValueError, OverflowError, OSError):
+            raise PendingSnapshot('TrgBuilder-0 RUNNING start time unavailable') from None
+        # The start string has only second precision. Skip the ambiguous second.
+        if stamp // 1_000_000_000 <= first_second:
+            raise PendingSnapshot('TrgBuilder-0 state series not past run start')
     age = now - stamp
     if not 0 <= age <= 3_000_000_000:
         reason = 'future' if age < 0 else 'stale'
-        raise PendingSnapshot(f'TrgBuilder-0 heartbeat {reason}: age_ns={age}, updated_ns={stamp}, '
+        source = 'state series' if use_series else 'heartbeat'
+        raise PendingSnapshot(f'TrgBuilder-0 {source} {reason}: age_ns={age}, updated_ns={stamp}, '
                               f'state_id={state.decode()}, run={int(number)}')
     if state == b'12' and not start:
         raise PendingSnapshot('TrgBuilder-0 start_time missing during RUNNING')
