@@ -836,12 +836,22 @@ loop.run('test');
                 if before[0] == b'12':
                     self.assertEqual(commands.call_args_list[2].args[1], [('TS.GET', 'ts:TrgBuilder-0:state-id')])
                 return result
+        # Exercise RESP wire types rather than assuming only bulk replies.
+        import io
+        for ts in (b':1799999999381', b'+1799999999381', b'$13\r\n1799999999381'):
+            for value in (b'+12', b'$2\r\n12', b':12'):
+                with self.subTest(timestamp=ts, value=value):
+                    wire = b'*2\r\n' + ts + b'\r\n' + value + b'\r\n'
+                    point = e16_status.redis_lite.decode(io.BytesIO(wire))
+                    self.assertEqual(sample(point)['updated_ns'], now-619000000)
         fresh = [ms-619, b'12']
         self.assertEqual(sample(fresh), dict(state='RUNNING', run=42,
                          updated_ns=now-619000000, start=run[1].decode()))
         self.assertEqual(sample([ms-3000, b'12'])['updated_ns'], now-3000000000)
         self.assertEqual(sample(None, ready, ready)['updated_ns'], now)
-        for ts in (None, [], [ms], [ms,b'11'], [ms,b'bad'], [str(ms),b'12'],
+        for ts in (None, [], [ms], [ms,b'11'], [ms,b'bad'], [ms, '11'], [ms, 11],
+                   [ms, '12.0'], [ms, b'12 '], [ms, 12.0], [ms, True], [ms, None],
+                   [str(ms)+' ', '12'], [b'+123', b'12'], [float(ms), b'12'], [None, '12'],
                    [ms-3001,b'12'], [ms+1,b'12'], e16_status.redis_lite.RedisError('missing key')):
             with self.subTest(ts=ts), self.assertRaises(e16_status.PendingSnapshot):
                 sample(ts)

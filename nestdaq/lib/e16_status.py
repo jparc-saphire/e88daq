@@ -20,6 +20,20 @@ class PendingSnapshot(SnapshotError):
     """A transition or delayed metric may settle on the next read."""
 
 
+def _series_uint(value, field):
+    """Normalize RESP integer, simple string or bulk string without rounding."""
+    if type(value) is bytes:
+        if not value.isascii():
+            raise PendingSnapshot(f'non-ASCII state series {field}')
+        value = value.decode('ascii')
+    if type(value) is str and 1 <= len(value) <= 19 and value.isascii() and value.isdecimal():
+        if str(int(value)) == value:
+            return int(value)
+    if type(value) is int and 0 <= value < 10**19:
+        return value
+    raise PendingSnapshot(f'invalid state series {field} ({type(value).__name__})')
+
+
 def e16_snapshot(env):
     """Bracket the run-number read with matching trigger-builder samples."""
     def read(source, commands):
@@ -83,12 +97,14 @@ def e16_snapshot(env):
         stamp = observed
     if use_series:
         # Use the Redis insertion timestamp, never the local read time.
-        if (not isinstance(point, list) or len(point) != 2 or type(point[0]) is not int
-                or point[1] != state):
-            raise PendingSnapshot('TrgBuilder-0 state series missing or inconsistent')
+        if not isinstance(point, list) or len(point) != 2:
+            raise PendingSnapshot('TrgBuilder-0 state series missing or malformed')
+        series_state = _series_uint(point[1], 'state')
+        if series_state != int(state):
+            raise PendingSnapshot('TrgBuilder-0 state series disagrees with state-id')
         if not 0 < stamp <= now:
             raise PendingSnapshot('TrgBuilder-0 heartbeat invalid or in the future')
-        stamp = point[0] * 1_000_000
+        stamp = _series_uint(point[0], 'timestamp') * 1_000_000
         try:
             began = datetime.strptime((start or b'').decode('ascii'), '%Y-%m-%dT%H:%M:%S')
             first_second = int(began.timestamp())
