@@ -47,13 +47,13 @@ def e16_snapshot(env):
     state, start, heartbeat = metrics()
     if before[:2] != [state, start]:
         raise PendingSnapshot('state or start_time changed during sampling')
+    if state not in (b'11', b'12'):
+        label = state.decode() if state and state.isdigit() and len(state) <= 3 else 'missing or invalid'
+        raise PendingSnapshot(f'TrgBuilder-0 state-id {label}, expected 11 or 12')
     if number is None:
         raise SnapshotError('run_info:latest_run_number missing')
     if not number.isdigit() or len(number) > 16 or int(number) >= 2**53:
         raise SnapshotError('run_info:latest_run_number invalid or out of range')
-    if state not in (b'11', b'12'):
-        label = state.decode() if state and state.isdigit() and len(state) <= 3 else 'missing or invalid'
-        raise SnapshotError(f'TrgBuilder-0 state-id {label}, expected 11 or 12')
     if heartbeat is None:
         raise SnapshotError('TrgBuilder-0 heartbeat missing')
     try:
