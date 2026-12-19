@@ -995,7 +995,8 @@
             syncBox.disabled = forcePending || syncChanging;
             syncBox.checked = mode.enabled;
             document.getElementById('reconfig-note').textContent =
-                mode.reconfig && mode.enabled ? ' / Auto reconfig ON' : ' / Auto reconfig OFF';
+                mode.reconfig && mode.enabled ? ' / Auto reconfig ON' +
+                    (mode.monitor ? ' / B2TT ' + mode.monitor : '') : ' / Auto reconfig OFF';
             if (!mode.enabled) syncNote.textContent = mode.note || 'Off';
             else if (!syncClient) {
                 syncNote.textContent = mode.waiting
@@ -1224,6 +1225,7 @@
                         ... (client.reconfig ? {action:'track', devices:DeviceCounts()} : {}), sent_end:client.sentEnd ? '1' : '0',
                         run:client.reconfig && client.active && !client.pending && !client.recheck &&
                             !client.check && !client.recovering && !socketClosed && Date.now()-summaryTime <= 3000 &&
+                            ['serviceSelector','instanceSelector'].every(id => SelectedTexts(id).join() === 'all') &&
                             UpdateTransitionButtons().allowed.includes('STOP') ? String(latestRunNumber) : '' }), signal: abort.signal });
                 if (!response.ok) throw Error('Status request failed (HTTP ' + response.status + ')');
                 stage = 'reading response';

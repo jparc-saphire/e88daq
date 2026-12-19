@@ -36,7 +36,15 @@ def private_directory(directory):
         return False
 
 
-def alarm(directory, state, run, since, now):
+def alarm(directory, state, run, since, now, live=None):
+    if live and since < live[1] <= now and now - live[1] <= 10:
+        history = hooks(state['out'])
+        if not history:
+            return None
+        last = history[-1]
+        if (last['event'] == 'post-run' and last['status'] == 'OK'
+                and last['run_number'] == run and last['time'] <= live[0] <= live[1]):
+            return 'b2tt'
     if not private_directory(directory):
         return None
     for source in SOURCES:
@@ -152,6 +160,68 @@ def monitor_sample(url):
     if generation != read('Control/generation')['fTitle']:
         raise ValueError('histograms reset')
     return generation, frames, records
+
+
+class LiveMonitor:
+    """Schedule at most one HTTP read at a time, outside the E16 polling path."""
+
+    def __init__(self, url, seconds):
+        self.url = url
+        self.seconds = float(seconds)
+        if self.seconds < 15 or not math.isfinite(self.seconds):
+            raise ValueError('B2TT stall interval must be at least 15 seconds')
+        self.scope = None
+        self.last_poll = float('-inf')
+        self.busy = False
+        self.note = 'waiting for tracked run'
+
+    def pause(self):
+        self.watch = self.scope = self.edge = None
+        self.note = 'waiting for tracked run'
+
+    def poll(self, scope, lock):
+        import threading
+        now = time.monotonic()
+        if scope != self.scope or now - self.last_poll >= 5:
+            self.scope = scope
+            self.watch = HistogramWatch(self.seconds)
+            self.edge = None
+            self.next_read = 0
+            self.note = 'waiting for counters'
+        self.last_poll = now
+        if not self.busy and now >= self.next_read:
+            self.busy = True
+            self.next_read = now + 5
+            threading.Thread(target=self.read, args=(self.watch, lock, now), daemon=True).start()
+        edge, self.edge = self.edge, None
+        return edge
+
+    def read(self, watch, lock, started):
+        try:
+            sample = monitor_sample(self.url)
+            with lock:
+                if self.watch is not watch:
+                    return
+                now = time.monotonic()
+                if now - started >= 5:
+                    raise ValueError('slow monitor')
+                if watch.previous and now - self.last_read >= 12:
+                    watch.previous = None
+                self.last_read = now
+                since = watch.observe(now, *sample)
+                stamp = time.time()
+                self.note = 'observing'
+                if since is not None:
+                    self.edge = (stamp - (now - since), stamp)
+                    self.note = 'stalled'
+        except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
+            with lock:
+                if self.watch is watch:
+                    watch.previous = None
+                    self.note = 'unavailable (' + type(exc).__name__ + ')'
+        finally:
+            with lock:
+                self.busy = False
 
 
 def main():

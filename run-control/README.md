@@ -388,8 +388,25 @@ A command already issued, including a board job, can still finish.
 
 #### Alarm recovery
 
-Configure the standard **Reconfigure all AMANEQ boards** command and
-`SESSION_ALARM_DIR` before selecting this option. Use a dedicated private
+Configure the standard **Reconfigure all AMANEQ boards** command and at
+least one alarm source before selecting this option.
+
+Set `SESSION_ANALYZER_URL` to the live Online Analyzer ROOT HTTP base URL.
+The session server samples it in the background every five seconds during
+tracked runs. Sampling requires E16 RUNNING, a fresh E88 RUNNING summary
+with all devices selected and a matching successful post-run hook. Leaving
+RUNNING discards the observation interval and any outstanding result.
+No separate process or Discord connection is required. A stall
+means that processed frames in `Summary/analyzer_frames` keep increasing
+while `DAQ/B2TT/record_types` entries stay flat for 30 seconds
+(`SESSION_B2TT_STALL_SECONDS`, minimum 15). This is a possible SEU.
+Normal periods without B2TT records can also meet this condition. Choose an
+interval longer than normal quiet periods. A reset, failed read or frozen
+frame count interrupts the interval. A new run starts a new observation.
+Use the live stream for this DAQ only. Histogram counters cannot identify
+the run on their own. Check the B2TT status in the controller.
+
+For SEM or external alarm files set `SESSION_ALARM_DIR`. Use a dedicated private
 directory owned by the session account (mode 0700), shared with trusted
 publishers running with the same UID and synchronized clocks. These publishers
 can cause real board writes. Check their inputs before enabling recovery.
@@ -397,7 +414,7 @@ Keep the session server reachable through the same proxy while webctl is down.
 
 * Add `--alarm-dir "$SESSION_ALARM_DIR"` to the live SEM Discord monitor
   with `--apply`. Fresh uncorrectable edges qualify independently of delivery.
-* From the B2TT stall detector call
+* Only if the built-in monitor is disabled, from an external B2TT stall detector call
   `python3 nestdaq/lib/auto_reconfig.py "$SESSION_ALARM_DIR" --observed "$ALARM_UNIX_SECONDS"`
   once per new stall using its original timestamp in seconds. Never forward
   reminders, test posts, or clears. Alternatively run the same script with
