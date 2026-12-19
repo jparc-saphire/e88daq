@@ -68,6 +68,13 @@ def alarm(directory, state, run, since, now, live=None):
     return None
 
 
+def board_job_ready(job):
+    report = job.get('report') or {}
+    return (job.get('returncode') == 0 and report.get('result') == 'READY'
+            and bool(report.get('boards')) and bool(report.get('requests'))
+            and not (report.get('stuck') or report.get('not_ready') or report.get('error')))
+
+
 class Recovery:
     """Advance only on authenticated owner polls. The caller holds the session lock."""
 
@@ -112,9 +119,7 @@ class Recovery:
             raise ValueError('Reconfiguration job changed')
         if job.get('running') or 'returncode' not in job:
             return 'reconfiguring'
-        report = job.get('report') or {}
-        if (job['returncode'] != 0 or report.get('result') != 'READY' or not report.get('boards')
-                or not report.get('requests') or report.get('stuck') or report.get('not_ready') or report.get('error')):
+        if not board_job_ready(job):
             raise ValueError('AMANEQ reconfiguration did not reach READY')
         number = sessions.next_run_number()
         if not self.run < number <= 999999:

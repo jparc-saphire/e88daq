@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Notify a Discord channel while an AMANEQ FPGA reports a SEM uncorrectable error.
 
-Reads only the metrics of the scaler collector (amaneq-monitor.py with a `sem` section) and the run mark of the DAQ
+Reads the metrics of the scaler collector (amaneq-monitor.py with a `sem` section) and the run mark of the DAQ
 (<data dir>/.daq-active). It never accesses a board. While any FPGA reports the uncorrectable alarm, it posts a
 message, then repeats it every --running-interval seconds while a run is being taken and every --stopped-interval
 seconds otherwise. A newly raised FPGA is posted at once, and one message reports that all alarms are cleared.
 An alarm counts as cleared only from a fresh sample (sample_age_seconds within --max-age) that reads 0: an FPGA that is
 not read (stopped board, missing or stale sample) stays raised. FPGAs are named board/fpga, with the board kind
 (B2TT Receiver, MIKUMARI Primary) when the collector reports it.
-With --alarm-dir, publish fresh uncorrectable edges for opted-in sessions. The monitor never controls boards.
+With --alarm-dir and --apply, publish SEU edges and relay automatic reconfiguration notices. The monitor never controls boards.
 
 Without --apply the messages are only printed. The webhook file is the one written by
 `run-control/run_discord.py --configure` (a private file owned by this user).
@@ -153,6 +153,24 @@ class RecoveryEdges:
             self.latched.update(fresh)
 
 
+def relay_notices(directory, send):
+    """Deliver in job order. Keep pending files across outages and restarts."""
+    for path in sorted(directory.glob('auto-*.notice')):
+        match = re.fullmatch(r'auto-([0-9]{19})-([0-9]{1,6})-(seu|b2tt)-(0-started|1-ready)\.notice', path.name)
+        if not match:
+            continue
+        stamp, run, source, phase = match.groups()
+        reason = 'SEU uncorrectable' if source == 'seu' else 'B2TT histogram stalled'
+        status = ('started' if phase == '0-started'
+                  else 'completed successfully — all boards READY')
+        start = datetime.fromtimestamp(int(stamp) / 1e9, JST).strftime('%Y-%m-%d %H:%M:%S JST')
+        message = (f'**AMANEQ Auto reconfigure {status}**\n'
+                   f'E88 run {int(run):06d} | {reason} | Started {start}')
+        if not send(message):
+            return
+        path.unlink()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--alarm-dir', type=Path, help='publish fresh SEU edges to the private session alarm directory')
@@ -213,6 +231,11 @@ def main(argv=None):
             if not failing:
                 print(f'#W: sem-discord: metrics unreadable: {error}', file=sys.stderr, flush=True)
             failing = True
+        if edges:
+            try:
+                relay_notices(a.alarm_dir, send)
+            except OSError as error:
+                print(f'#W: auto reconfig notices unavailable: {error}', file=sys.stderr, flush=True)
         if a.once:
             return 0
         time.sleep(a.poll)

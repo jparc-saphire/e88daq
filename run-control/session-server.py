@@ -457,6 +457,9 @@ class Sessions:
                                     start_new_session=True, env={**os.environ, **self.env})
             info = {'pid': proc.pid, 'out': str(out), 'log': log.name, 'command': command, 'started': time.time(),
                     'ended': None}
+            if automatic and kind == 'reconfig' and self.recovery:
+                info['auto_notice'] = f"{time.time_ns()}-{self.recovery.run}-{self.recovery.source}"
+                self.queue_notice(info, 'started')
             self.job_files[kind].write_text(json.dumps(info))
             threading.Thread(target=self._watch, args=(proc, log, self.job_files[kind]), daemon=True).start()
             with open(self.base / 'sessions.jsonl', 'a') as f:
@@ -802,6 +805,21 @@ class Sessions:
                 f.write(json.dumps({'time': time.time(), 'comment': text}) + '\n')
         return self.get_comment()
 
+    def queue_notice(self, info, phase):
+        # The private directory is shared with a single Discord publisher.
+        # An empty file carries only structured metadata, never webhook content.
+        directory = self.env.get('SESSION_ALARM_DIR')
+        if not directory:
+            return
+        try:
+            if not private_directory(directory):
+                raise OSError('private alarm directory unavailable')
+            order = 0 if phase == 'started' else 1
+            name = f"auto-{info['auto_notice']}-{order}-{phase}.notice"
+            (Path(directory) / name).touch(mode=0o600, exist_ok=False)
+        except OSError as exc:
+            print(f'Cannot queue auto reconfig notice: {exc}', file=sys.stderr, flush=True)
+
     def _watch(self, proc, log, path):
         proc.wait()
         log.close()
@@ -812,6 +830,10 @@ class Sessions:
                     self.sync.reset()
                 info.update(ended=time.time(), returncode=proc.returncode)
                 path.write_text(json.dumps(info))
+                if path == self.job_files['reconfig'] and info.get('auto_notice'):
+                    job = self.reconfig_state()
+                    if job.get('pid') == proc.pid and auto_reconfig.board_job_ready(job):
+                        self.queue_notice(info, 'ready')
 
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">

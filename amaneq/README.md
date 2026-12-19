@@ -121,7 +121,9 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   ```
   With `--apply`, the optional `--alarm-dir` publishes new uncorrectable alarms
   for [automatic recovery](../run-control/README.md#alarm-recovery). This can
-  trigger board reconfiguration in opted-in sessions. Test posts never publish.
+  trigger board reconfiguration in opted-in sessions. It also forwards automatic
+  job start and successful board completion notices from that directory.
+  Test posts and dry runs leave the queue untouched.
 - `monitor/scaler_discord.py` (posting as "AMANEQ scaler monitor") posts jumps of the scaler rate per detector
   plane to a Discord channel. It reads only the collector's metrics and the run mark, sums the rates of the mapped
   channels of each plane (`e88_amaneq_channel_info{mapped="1"}`) and keeps one-minute means. The typical value of a

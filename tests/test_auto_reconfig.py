@@ -53,6 +53,47 @@ class RecoveryTests(unittest.TestCase):
         self.write_hooks()
         self.old.update(running=False, returncode=0, report=dict(root_hbf_post=0, result='FILTER_ONLY'))
 
+    def fake_job(self, source, ready=True):
+        self.old['running'] = False
+        del self.sessions.run_job
+        if source:
+            self.sessions.recovery = recovery.Recovery(self.old, 50, source, self.end)
+        report = dict(result='READY', boards=dict(root=dict(ready=ready)), reconfig=dict(requests=[{}]))
+        self.sessions.env['SESSION_RECONFIG_COMMAND'] = (
+            "mkdir {out}; echo '" + json.dumps(report) + "' > {out}/report.json")
+        with patch.object(m, 'busy_processes', return_value=[]), patch.object(m.threading, 'Thread') as thread:
+            self.sessions.run_job('reconfig', automatic=bool(source))
+            args = thread.call_args.kwargs['args']
+        self.sessions._watch(*args)
+
+    def test_notices_in_order_and_retry(self):
+        self.fake_job('b2tt')
+        send = Mock(side_effect=[False, True, True])
+        sd.relay_notices(self.root, send)
+        self.assertEqual(send.call_count, 1)
+        sd.relay_notices(self.root, send)
+        sd.relay_notices(self.root, send)
+        first, retry, done = [c.args[0] for c in send.call_args_list]
+        self.assertEqual(first, retry)
+        self.assertIn('started', first)
+        self.assertIn('B2TT', first)
+        self.assertIn('000050', done)
+        self.assertIn('completed successfully', done)
+
+    def test_no_success_for_unready_board(self):
+        self.fake_job('seu', ready=False)
+        send = Mock(return_value=True)
+        sd.relay_notices(self.root, send)
+        send.assert_called_once()
+        self.assertIn('SEU', send.call_args.args[0])
+        self.assertIn('started', send.call_args.args[0])
+
+    def test_no_manual_notice(self):
+        self.fake_job(None)
+        send = Mock()
+        sd.relay_notices(self.root, send)
+        send.assert_not_called()
+
     def test_start_form(self):
         with patch.object(self.sessions, 'state', return_value={}):
             page = m.render(self.sessions)
