@@ -482,6 +482,7 @@ class Sessions:
             info = {'pid': proc.pid, 'out': str(out), 'log': log.name, 'command': command, 'started': time.time(),
                     'ended': None}
             if automatic and kind == 'reconfig' and self.recovery:
+                self.last_attempt = time.monotonic()
                 info['auto_notice'] = f"{time.time_ns()}-{self.recovery.run}-{self.recovery.source}"
                 self.queue_notice(info, 'started')
             self.job_files[kind].write_text(json.dumps(info))
@@ -652,7 +653,6 @@ class Sessions:
                         raise ValueError('Repeated alarm within ten minutes. Check boards manually')
                     if not devices or len(devices) > 4096:
                         raise ValueError('Missing device summary')
-                    self.last_attempt = time.monotonic()
                     self.recovery = auto_reconfig.Recovery(state, int(run), source, end_id)
                     self.recovery.devices = devices
                     if self.monitor:
