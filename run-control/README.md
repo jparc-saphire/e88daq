@@ -439,6 +439,10 @@ exit and continues even if the browser disconnects. Recovery requires clean
 hooks, file drain and session report,
 HBF off, and a successful reconfiguration with all boards READY. It starts a
 new session with the next local run number and the same recording mode.
+Only on automatic recovery, the launcher restores the same saved comment
+as **LATEST** and verifies it in the new Redis before devices start. A saved
+empty comment stays empty. No history leaves the new session unchanged.
+The automatic copy adds no history entry. Unsaved edits are excluded.
 If the controller was closed, open it again for initialization and RUN.
 An open controller reloads, waits for matching service names and device counts,
 initializes and follows E16 again. E16 STOPPED leaves E88 READY.

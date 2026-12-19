@@ -398,6 +398,32 @@ class LatestTests(unittest.TestCase):
 
 
 class RunCommentTests(unittest.TestCase):
+    def test_latest_only_on_recovery(self):
+        import run_comments as comments
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            stale = {comments.RECOVERY_BASE: 'unwanted'}
+            self.assertNotIn(comments.RECOVERY_BASE, m.session_environment(stale, base, False))
+            env = m.session_environment(stale, base, True)
+            r = FakeRedis()
+            self.addCleanup(r.close)
+            key = comments.COMMENT_KEY.encode()
+            def restore():
+                comments.restore_latest(env[comments.RECOVERY_BASE], r.port)
+            restore()
+            self.assertNotIn(key, r.data)
+            for folder, stamp, value in [('new', 5, 'run Δ \u8a08\u6e2c $X "quoted"'), ('old', 3, 'old')]:
+                (base/folder).mkdir()
+                (base/folder/'run-comments.jsonl').write_text(json.dumps(dict(time=stamp, comment=value)))
+            restore()
+            self.assertEqual(r.data[key], 'run Δ \u8a08\u6e2c $X "quoted"'.encode())
+            (base/'new'/'run-comments.jsonl').write_text(json.dumps(dict(time=6, comment='')))
+            restore()
+            self.assertEqual(r.data[key], b'')
+            with patch.object(comments.redis_lite, 'command', side_effect=['OK', b'wrong']):
+                with self.assertRaisesRegex(RuntimeError, 'confirm'):
+                    restore()
+
     def test_clean(self):
         self.assertEqual(m.clean_comment('  SC HV 1500 V\r\nthreshold 30 mV\t '), 'SC HV 1500 V threshold 30 mV')
         self.assertEqual(m.clean_comment('é' * 127), 'é' * 127)  # 254 bytes
