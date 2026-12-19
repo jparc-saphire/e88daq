@@ -115,5 +115,122 @@ class SemDiscordTest(unittest.TestCase):
             sd.main(['--metrics', 'http://127.0.0.1:9/metrics', '--data-dir', '/nonexistent', '--once', '--apply'])
 
 
+TWO = """e88_amaneq_sem_target_info{board="receiver",fpga="base",kind="B2TT Receiver",role="receiver"} 1
+e88_amaneq_sem_target_info{board="root",fpga="base",kind="MIKUMARI Primary",role="root"} 1
+e88_amaneq_sem_target_info{board="hrtdc30",fpga="base",kind="Str-HRTDC",role="hrtdc"} 1
+e88_amaneq_sem_sample_age_seconds{board="receiver",fpga="base"} %s
+e88_amaneq_sem_sample_age_seconds{board="root",fpga="base"} %s
+e88_amaneq_sem_alarm{alarm="uncorrectable",board="receiver",fpga="base"} %s
+e88_amaneq_sem_alarm{alarm="uncorrectable",board="root",fpga="base"} %s
+"""
+
+
+class BaseOnlyBoardsTest(unittest.TestCase):
+    """Receiver and primary in the same notifier: names, simultaneous alarms, stale samples, partial and full clears."""
+
+    def step(self, n, t, ages, values, running=False):
+        text = TWO % (ages + values)
+        raised, seen = sd.uncorrectable(text, max_age=300)
+        return n.step(t, raised, running, seen, sd.kinds(text))
+
+    def test_kinds_name_only_the_new_boards(self):
+        self.assertEqual(sd.kinds(TWO % (1, 1, 0, 0)),
+                         {'receiver/base': 'B2TT Receiver', 'root/base': 'MIKUMARI Primary'})
+
+    def test_simultaneous_alarms_name_the_board_kind(self):
+        rec = Recorder()
+        n = sd.Notifier(rec)
+        self.step(n, 0, (5, 5), (1, 1))
+        self.assertEqual(len(rec.sent), 1)
+        self.assertIn('- receiver/base (B2TT Receiver): since', rec.sent[0])
+        self.assertIn('- root/base (MIKUMARI Primary): since', rec.sent[0])
+
+    def test_stale_or_partial_recovery_does_not_clear(self):
+        rec = Recorder()
+        n = sd.Notifier(rec)
+        self.step(n, 0, (5, 5), (1, 1))
+        self.step(n, 10, (400, 400), (0, 0))                   # stale samples at 0: not a clear
+        self.step(n, 20, (5, 'NaN'), (0, 1))                   # only the receiver recovered
+        self.assertEqual(len(rec.sent), 1)
+        self.step(n, 300, (5, 5), (0, 1))                      # stopped: the repeat names the root only
+        self.assertEqual(len(rec.sent), 2)
+        self.assertNotIn('receiver', rec.sent[1])
+        self.assertIn('root/base (MIKUMARI Primary)', rec.sent[1])
+        self.step(n, 310, (5, 5), (0, 0))                      # every FPGA fresh at 0: one clear naming both
+        self.step(n, 320, (5, 5), (0, 0))
+        self.assertEqual(len(rec.sent), 3)
+        self.assertIn('cleared on every FPGA: receiver/base (B2TT Receiver), root/base (MIKUMARI Primary)', rec.sent[2])
+
+    def test_added_board_is_posted_at_once_and_interval_follows_the_run(self):
+        rec = Recorder()
+        n = sd.Notifier(rec)
+        self.step(n, 0, (5, 5), (0, 1))                        # stopped: root raised
+        self.step(n, 30, (5, 5), (1, 1), running=False)        # receiver added: posted at once
+        self.assertEqual(len(rec.sent), 2)
+        self.step(n, 60, (5, 5), (1, 1), running=True)         # run started: 60 s after the last post
+        self.step(n, 89, (5, 5), (1, 1), running=True)
+        self.assertEqual(len(rec.sent), 2)
+        self.step(n, 90, (5, 5), (1, 1), running=True)
+        self.step(n, 300, (5, 5), (1, 1), running=False)       # stopped again: 300 s after the last post
+        self.assertEqual(len(rec.sent), 3)
+        self.step(n, 390, (5, 5), (1, 1), running=False)
+        self.assertEqual(len(rec.sent), 4)
+
+    def test_failed_clear_is_retried(self):
+        rec = Recorder()
+        n = sd.Notifier(rec)
+        self.step(n, 0, (5, 5), (1, 0))
+        rec.ok = False
+        self.step(n, 10, (5, 5), (0, 0))
+        rec.ok = True
+        self.step(n, 20, (5, 5), (0, 0))
+        self.assertEqual(len(rec.sent), 2)
+        self.assertIn('cleared', rec.sent[1])
+
+    def test_metrics_of_the_collector(self):
+        """The metrics the SEM reader writes for 23 FPGAs (fake boards) feed the notifier."""
+        import io as _io
+        import sys as _sys
+        _sys.path.insert(0, str(ROOT / 'tests'))
+        _sys.path.insert(0, str(ROOT / 'amaneq' / 'monitor'))
+        import sem_monitor as sm
+        from fake_busbridge import FakeBusBridgeBoard, FakeBaseOnlyBoard
+        hrtdc = {f'hrtdc{i}': FakeBusBridgeBoard() for i in range(30, 37)}
+        receiver, root = FakeBaseOnlyBoard(identity=0x00020006, version=0x60c4020a), FakeBaseOnlyBoard()
+        for b in [*hrtdc.values(), receiver, root]:
+            self.addCleanup(b.close)
+        with tempfile.TemporaryDirectory() as d:
+            manifest = Path(d) / 'setup.yaml'
+            manifest.write_text('data_sources:\n  receiver: {endpoint: 127.0.0.1}\ntiming_root: {endpoint: 127.0.0.1}\n'
+                                'operational_control:\n  boards:\n'
+                                '    root: {role: root, identity_address: 0xe0100000, identity_value: 0xf1000209}\n'
+                                '    receiver: {role: receiver, identity_address: 0x31600000, identity_value: 0x00020006}\n')
+            cfg = {'archive_dir': d, 'manifest': str(manifest),
+                   'sem': {'boards': {b: ['up', 'low'] for b in hrtdc}, 'expected_base_version': 0xc480020a,
+                           'expected_mezzanine_version': 0x804c0209, 'rbcp_timeout_seconds': 0.3,
+                           'base_only': {'receiver': {'role': 'receiver', 'expected_identity': 0x00020006},
+                                         'root': {'role': 'root', 'expected_identity': 0xf1000209}}}}
+            ports = {b: f.port for b, f in hrtdc.items()}
+            ports.update(receiver=receiver.port, root=root.port)
+            m = sm.SemMonitor(cfg, {b: ('127.0.0.1', ['up', 'low']) for b in hrtdc}, log=_io.StringIO(), ports=ports)
+
+            def metric(name, value, **labels):
+                return name + '{' + ','.join(f'{k}="{v}"' for k, v in sorted(labels.items())) + '} ' + str(value)
+            receiver.status = 0x20
+            m.read_all()
+            text = m.metrics(metric)
+            raised, seen = sd.uncorrectable(text, max_age=300)
+            self.assertEqual((raised, len(seen)), ({'receiver/base'}, 23))
+            rec = Recorder()
+            n = sd.Notifier(rec)
+            n.step(0, raised, False, seen, sd.kinds(text))
+            self.assertIn('receiver/base (B2TT Receiver)', rec.sent[0])
+            receiver.status = 0
+            m.read_all()
+            text = m.metrics(metric)
+            n.step(10, *sd.uncorrectable(text, max_age=300)[:1], False, sd.uncorrectable(text, max_age=300)[1], sd.kinds(text))
+            self.assertIn('cleared on every FPGA: receiver/base (B2TT Receiver)', rec.sent[1])
+
+
 if __name__ == '__main__':
     unittest.main()
