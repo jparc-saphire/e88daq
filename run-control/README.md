@@ -414,6 +414,12 @@ Keep the session server reachable through the same proxy while webctl is down.
 
 * Add `--alarm-dir "$SESSION_ALARM_DIR"` to the live SEM Discord monitor
   with `--apply`. Fresh uncorrectable edges qualify independently of delivery.
+  The same monitor forwards automatic reconfiguration notices for either
+  trigger to the SEM channel. It reports job launch and confirmed board READY
+  with the original E88 run, trigger and start time. READY describes the board
+  job only. A new run may still be waiting for E16. Manual jobs are silent.
+  Run a single publisher. Pending notice files are retried in order on later
+  polls. An ambiguous webhook response can cause duplicate delivery.
 * Only if the built-in monitor is disabled, from an external B2TT stall detector call
   `python3 nestdaq/lib/auto_reconfig.py "$SESSION_ALARM_DIR" --observed "$ALARM_UNIX_SECONDS"`
   once per new stall using its original timestamp in seconds. Never forward
