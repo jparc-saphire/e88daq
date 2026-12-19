@@ -371,6 +371,12 @@ class Sessions:
         self.recording_log = None     # FileSinkProgress of the running session's FileSink log
 
     def state(self):
+        # Readers can backfill ended/report. Serialize that entire operation
+        # with the process watcher so stale snapshots cannot lose returncode.
+        with self.lock:
+            return self._state_locked()
+
+    def _state_locked(self):
         info = json.loads(self.current.read_text()) if self.current.exists() else {}
         alive = bool(info.get('pid')) and info.get('ended') is None and Path(f"/proc/{info['pid']}").exists()
         if info and not alive and info.get('ended') is None:
@@ -396,6 +402,10 @@ class Sessions:
         return self.job_command('reconfig')
 
     def job_state(self, kind):
+        with self.lock:
+            return self._job_state_locked(kind)
+
+    def _job_state_locked(self, kind):
         """The last run of a board job (prepare or reconfig): running, result, and the boards that are not READY."""
         path = self.job_files[kind]
         info = json.loads(path.read_text()) if path.exists() else {}
@@ -427,8 +437,50 @@ class Sessions:
     def expire_recovery(self):
         with self.lock:
             if self.recovery and time.monotonic() > self.recovery.deadline:
-                self.recovery = None
-                self.sync.reset(note='Off / Auto reconfig timed out. Check E88 manually.')
+                self.fail_recovery(self.recovery.timeout_message())
+
+    def fail_recovery(self, reason):
+        plan, self.recovery = self.recovery, None
+        self.sync.reset(note=f'Off / {reason}. Check E88 manually.')
+        if plan:
+            self.record_phase(plan, reason)
+
+    def record_phase(self, plan, reason):
+        try:
+            self.log_recovery(reason, plan.state['out'], plan)
+        except OSError as exc:
+            print(f'Cannot log recovery phase: {exc}', file=sys.stderr, flush=True)
+
+    def start_recovery_worker(self, plan):
+        threading.Thread(target=self.recovery_worker, args=(plan,), daemon=True).start()
+
+    def recovery_worker(self, plan):
+        # Never follow a replacement plan or reissue a command after cancellation.
+        while True:
+            time.sleep(0.5)
+            with self.lock:
+                if self.recovery is not plan:
+                    return
+                self.expire_recovery()
+                if self.recovery is not plan:
+                    return
+                if not plan.handoff:
+                    continue
+                try:
+                    if self.step_recovery(plan) == 'restarting':
+                        return
+                except Exception as exc:
+                    self.fail_recovery('Auto reconfig failed: ' + str(exc))
+                    return
+
+    def step_recovery(self, plan):
+        previous = plan.waiting
+        phase = plan.step(self)
+        if phase == 'restarting':
+            plan.waiting = 'new controller and E16 confirmation'
+        if plan.waiting != previous:
+            self.record_phase(plan, phase)
+        return phase
 
     def job_running(self):
         """The board job that is running now, or None."""
@@ -515,7 +567,8 @@ class Sessions:
         s, p, r = self.state(), self.prepare_state(), self.reconfig_state()
         signature = json.dumps([bool(s.get('running')), bool(s.get('controller_up')), s.get('pid'), s.get('ended'),
                                 bool(p.get('running')), p.get('pid'), p.get('ended'),
-                                bool(r.get('running')), r.get('pid'), r.get('ended')])
+                                bool(r.get('running')), r.get('pid'), r.get('ended'),
+                                getattr(self.recovery, 'waiting', None), self.sync.status()['version']])
         return {'signature': signature, 'next_run_number': self.next_run_number()}
 
     def previous_filter_settings(self):
@@ -589,7 +642,7 @@ class Sessions:
             return None
         return value if re.fullmatch('[0-9a-f]{32}', value) else None
 
-    def advance_recovery(self, token, version, run, sent_end, sample, devices):
+    def advance_recovery(self, token, version, run, end_ready, sample, devices, stop_step=''):
         with self.lock:
             if not token or self.sync.token != token or self.sync.version != version:
                 return {'disarmed': True, 'mode': self.sync.status()}
@@ -632,17 +685,37 @@ class Sessions:
                     if self.monitor:
                         self.monitor.pause()
                     self.log_recovery(source + ' alarm', state['out'])
+                    self.record_phase(self.recovery, 'stop')
+                    self.start_recovery_worker(self.recovery)
+                    end_ready = False
                 plan = self.recovery
-                phase = plan.step(self, sent_end)
-                return {'recovery': phase, 'source': plan.source, 'run': plan.run}
+                plan.last_poll = time.monotonic()
+                if not plan.handoff and stop_step in ('0', '1', '2', '3'):
+                    waiting = ('STOP', 'STOP completion before RESET TASK',
+                               'RESET TASK completion before RESET DEVICE',
+                               'RESET DEVICE completion before END')[int(stop_step)]
+                    if waiting != plan.waiting:
+                        plan.waiting = waiting
+                        self.record_phase(plan, 'stop')
+                if end_ready and not plan.handoff:
+                    if self.end_id(self.state()) != plan.end_id:
+                        raise ValueError('Session ended before END authorization')
+                    plan.handoff = True
+                phase = self.step_recovery(plan)
+                return {'recovery': phase, 'source': plan.source, 'run': plan.run,
+                        'end_authorized': plan.handoff}
             except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
-                self.recovery = None
-                self.sync.reset(note='Off / Auto reconfig failed: ' + str(exc))
+                self.fail_recovery('Auto reconfig failed: ' + str(exc))
                 return {'disarmed': True, 'mode': self.sync.status(), 'error': str(exc)}
 
-    def log_recovery(self, reason, out):
+    def log_recovery(self, reason, out, plan=None):
+        event = dict(action='auto-reconfig', reason=reason, out=out, time=time.time())
+        if plan:
+            event.update(action='auto-reconfig-phase', run=plan.run, source=plan.source,
+                         waiting=plan.waiting, end_authorized=plan.handoff,
+                         last_poll_age_s=round(time.monotonic() - plan.last_poll, 2))
         with (self.base / 'sessions.jsonl').open('a') as log:
-            log.write(json.dumps(dict(action='auto-reconfig', reason=reason, out=out, time=time.time())) + '\n')
+            log.write(json.dumps(event) + '\n')
 
     def change_sync(self, end_id, enable, version, token):
         with self.lock:
@@ -650,6 +723,7 @@ class Sessions:
             if self.recovery and not enable and end_id == self.recovery.end_id:
                 result = self.sync.change(False, version, token)
                 if result['changed']:
+                    self.record_phase(self.recovery, 'cancelled')
                     self.recovery = None
                 return result
             if not end_id or end_id != self.end_id(state):
@@ -671,6 +745,8 @@ class Sessions:
             # The owning launcher checks only its own request, even after a restart.
             request = Path(state['out']) / 'timeframe' / f'force-end-{candidate}.request'
             request.touch(exist_ok=False)
+            if self.recovery:
+                self.record_phase(self.recovery, 'force end')
             self.recovery = None
             self.sync.reset()
 
@@ -680,20 +756,22 @@ class Sessions:
         Taken from the FileSink log of the session (<out>/timeframe/FileSink.log, on the local disk), never from the
         run file: a stat of the file being written on a network file system makes the client write it out, and the
         FileSink's next write then waits for the server (seconds when the server is busy), which stops the data flow."""
-        s = self.state()
-        info = {'session_running': bool(s.get('running')), 'no_file': bool(s.get('no_file'))}
-        self.expire_recovery()
-        plan = self.recovery
-        end_id = plan.end_id if plan else self.end_id(s)
-        if plan:
-            info['recovering'] = plan.source
-        if end_id:
-            info['end_id'] = end_id
-            info['sync'] = self.sync.status()
-            if self.monitor and info['sync']['reconfig']:
-                info['sync']['monitor'] = self.monitor.note
-            info['controller_up'] = s.get('controller_up', False)
-            info['ending'] = (Path(s['out']) / 'timeframe' / f'force-end-{end_id}.request').is_file()
+        with self.lock:
+            s = self.state()
+            info = {'session_running': bool(s.get('running')), 'no_file': bool(s.get('no_file'))}
+            self.expire_recovery()
+            plan = self.recovery
+            end_id = plan.end_id if plan else self.end_id(s)
+            if plan:
+                info['recovering'] = plan.source
+                info['recovery_wait'] = plan.waiting
+            if end_id:
+                info['end_id'] = end_id
+                info['sync'] = self.sync.status()
+                if self.monitor and info['sync']['reconfig']:
+                    info['sync']['monitor'] = self.monitor.note
+                info['controller_up'] = s.get('controller_up', False)
+                info['ending'] = (Path(s['out']) / 'timeframe' / f'force-end-{end_id}.request').is_file()
         if s.get('filter_only'):
             info['filter_only'] = True
             if info['session_running']:
@@ -921,8 +999,12 @@ def render_page(sessions, message=''):
         parts.append(f'<div class="box bad">{esc(mode["note"])}</div>')
     plan = sessions.recovery
     if plan:
-        parts.append(f'<div class="box">Auto reconfig in progress ({esc(plan.source)}). '
-                     'Keep the controlling page open. Switch Auto sync off there to cancel remaining steps.</div>')
+        parts.append(f'''<form class="box" method="post" action="cancel-recovery">
+Auto reconfig ({esc(plan.source)}, run {plan.run}) waiting for {esc(plan.waiting)}.
+<input type="hidden" name="end_id" value="{esc(plan.end_id)}">
+<input type="hidden" name="version" value="{esc(mode['version'])}">
+<button type="submit">Turn off Auto sync and cancel remaining steps</button>
+A board job already started will finish.</form>''')
     if s.get('running'):
         if s['controller_up']:
             nofile = (' <b>Filter only. No main file.</b>' if s.get('filter_only') else
@@ -1077,13 +1159,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ('/start', '/prepare', '/reconfig', '/run-settings', '/run-comment', '/auto-sync', '/force-end'):
+        if path not in ('/start', '/prepare', '/reconfig', '/run-settings', '/run-comment', '/auto-sync', '/force-end', '/cancel-recovery'):
             return self.send(404, 'not found', 'text/plain')
         # Only accept requests from these pages (same host), not from other sites.
         origin = self.headers.get('Origin') or self.headers.get('Referer') or ''
         host = self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or ''
         if urllib.parse.urlsplit(origin).netloc != host:
-            if path in ('/run-settings', '/run-comment', '/auto-sync', '/force-end'):
+            if path in ('/run-settings', '/run-comment', '/auto-sync', '/force-end', '/cancel-recovery'):
                 return self.send(403, json.dumps({'error': 'the request did not come from this page'}), 'application/json')
             return self.send(403, render(self.sessions, 'Refused: the request did not come from this page.'))
         if path in ('/prepare', '/reconfig'):
@@ -1095,6 +1177,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(303, '', headers=[('Location', './')])
         length = int(self.headers.get('Content-Length') or 0)
         form = urllib.parse.parse_qs(self.rfile.read(min(length, 4096)).decode(), keep_blank_values=True)
+        if path == '/cancel-recovery':
+            with self.sessions.lock:
+                plan = self.sessions.recovery
+                if not plan or plan.end_id != form.get('end_id', [''])[0]:
+                    return self.send(409, 'Recovery changed. Reload.', 'text/plain')
+                result = self.sessions.change_sync(plan.end_id, False, form.get('version', [''])[0], '')
+            if not result['changed']:
+                return self.send(409, 'Recovery changed. Reload.', 'text/plain')
+            return self.send(303, '', headers=[('Location', './')])
         if path == '/force-end':
             if not host or self.headers.get('X-Confirm-Force-End') != 'yes':
                 return self.send(403, json.dumps({'error': 'Confirmation required'}), 'application/json')
@@ -1120,8 +1211,8 @@ class Handler(BaseHTTPRequestHandler):
             result = self.sessions.sync.poll(token, version, form.get('note', [''])[0])
             if action == 'track' and not result.get('disarmed'):
                 result = self.sessions.advance_recovery(token, version, form.get('run', [''])[0],
-                                                        form.get('sent_end', [''])[0] == '1', result,
-                                                        form.get('devices', [''])[0])
+                                                        form.get('end_ready', [''])[0] == '1', result,
+                                                        form.get('devices', [''])[0], form.get('stop_step', [''])[0])
             elapsed_ms = (time.monotonic() - started) * 1000
             if elapsed_ms >= 500:
                 poll_id = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('poll', [''])[0]

@@ -376,7 +376,9 @@ E88 keeps its own run numbering. Manual setup and transitions on the
 controlling page leave the checkbox on. A manual STOP there waits for the next
 E16 run. Uncheck before taking independent manual control from another page.
 Closing an observer has no effect. Closing or reloading the controlling page
-requests disarming without sending STOP. If the page disappears without
+normally requests disarming without sending STOP. After automatic END the
+session server owns recovery until the next session starts. Use the session
+page to cancel remaining steps during this interval. If the page disappears without
 delivering that request, the other pages show a warning after five seconds
 without a poll. They never take over automatically. Uncheck, verify E88,
 then enable tracking on the desired page. Both options default to off on Start session.
@@ -431,15 +433,23 @@ Keep the session server reachable through the same proxy while webctl is down.
 
 Only fresh events (at most 30 seconds old) during a tracked run after arming
 qualify. Keep the controller open. It requests STOP, RESET TASK, RESET DEVICE
-and END in order. Recovery requires clean hooks, file drain and session report,
+and END in order. At IDLE the controller must receive authorization from
+the session server before sending END. The server then waits for process
+exit and continues even if the browser disconnects. Recovery requires clean
+hooks, file drain and session report,
 HBF off, and a successful reconfiguration with all boards READY. It starts a
 new session with the next local run number and the same recording mode.
-The controller reloads, waits for matching service names and device counts,
+If the controller was closed, open it again for initialization and RUN.
+An open controller reloads, waits for matching service names and device counts,
 initializes and follows E16 again. E16 STOPPED leaves E88 READY.
 No forced termination is used. A failed check, a stop exceeding three minutes,
 a reconfiguration exceeding ten minutes or another alarm within ten minutes
 of the attempt requires manual inspection. Check both DAQs and the session
 report before taking over. A repeated alarm can leave E88 running.
+Check the session page and the `auto-reconfig-phase` entries in
+`sessions.jsonl` for the waiting step, run, trigger, END authorization and
+age of the last controller poll. A long gap after END is expected.
+Restarting the session server discards an in-progress recovery.
 
 For direct Redis reads, unset `E16_STATUS_FILE` and set `E16_SOURCE=redis`.
 Supply `E16_METRICS_HOST`, `E16_METRICS_PORT`, `E16_METRICS_DB` and
