@@ -8,7 +8,7 @@ seconds otherwise. A newly raised FPGA is posted at once, and one message report
 An alarm counts as cleared only from a fresh sample (sample_age_seconds within --max-age) that reads 0: an FPGA that is
 not read (stopped board, missing or stale sample) stays raised. FPGAs are named board/fpga, with the board kind
 (B2TT Receiver, MIKUMARI Primary) when the collector reports it.
-Nothing is done to the boards: an uncorrectable error needs a reconfiguration, which is an operator decision.
+With --alarm-dir, publish fresh uncorrectable edges for opted-in sessions. The monitor never controls boards.
 
 Without --apply the messages are only printed. The webhook file is the one written by
 `run-control/run_discord.py --configure` (a private file owned by this user).
@@ -125,7 +125,7 @@ class Notifier:
             return None
         lines = [f'**{NAME}: SEM uncorrectable error** ({"DAQ running" if running else "DAQ stopped"})']
         lines += [f'- {self.label(name)}: since {clock(self.since[name])}' for name in sorted(raised)]
-        lines.append('The FPGA needs a reconfiguration. Nothing is done to the board automatically. '
+        lines.append('The FPGA needs a reconfiguration. Check the Auto reconfig setting before intervening. '
                      f'Repeats every {self.intervals[running] // 60} min while the alarm stays.')
         text = '\n'.join(lines)
         if self.send(text):
@@ -134,8 +134,28 @@ class Notifier:
         return None
 
 
+class RecoveryEdges:
+    """Use the collector observation time, not a Discord delivery or reminder time."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.latched = set()
+        self.publish = _load('auto_reconfig', HERE.parent.parent / 'nestdaq/lib/auto_reconfig.py').publish
+
+    def observe(self, text, now, max_age):
+        ages = {name: float(value) for _, name, value in _rows(AGE, text)}
+        raised, seen = uncorrectable(text, max_age)
+        self.latched -= seen - raised
+        fresh = {name for name in raised if 0 <= ages.get(name, -1) <= min(max_age, 30)}
+        new = fresh - self.latched
+        if new:
+            self.publish(self.directory, 'seu', now - min(ages[name] for name in new))
+            self.latched.update(fresh)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--alarm-dir', type=Path, help='publish fresh SEU edges to the private session alarm directory')
     ap.add_argument('--metrics', required=True, help='metrics URL of the collector (http://<listen>/metrics)')
     ap.add_argument('--data-dir', required=True, help='DAQ data directory holding the .daq-active run mark')
     ap.add_argument('--webhook', help='private webhook file (needed with --apply)')
@@ -173,6 +193,7 @@ def main(argv=None):
 
     if a.test_post:
         return 0 if send(f'**{NAME}**: test message. SEM uncorrectable alarms will be posted here.') else 1
+    edges = RecoveryEdges(a.alarm_dir) if a.apply and a.alarm_dir else None
     notifier = Notifier(send, a.running_interval, a.stopped_interval)
     failing = False
     while True:
@@ -181,6 +202,11 @@ def main(argv=None):
             if failing:
                 print('#I: sem-discord: metrics readable again', file=sys.stderr, flush=True)
             failing = False
+            if edges:
+                try:
+                    edges.observe(text, time.time(), a.max_age)
+                except OSError as error:
+                    print(f'#W: SEU alarm file unavailable: {error}', file=sys.stderr, flush=True)
             raised, seen = uncorrectable(text, a.max_age)
             notifier.step(time.time(), raised, runrecord.daq_active(a.data_dir) is not None, seen, kinds(text))
         except OSError as error:

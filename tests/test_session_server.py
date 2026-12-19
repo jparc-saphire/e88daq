@@ -44,7 +44,7 @@ class SessionCommandTests(unittest.TestCase):
         handler = Mock(path='/start', rfile=BytesIO(body),
                        headers={'Content-Length': str(len(body)), 'Host': 'localhost', 'Origin': 'http://localhost'})
         m.Handler.do_POST(handler)
-        handler.sessions.start.assert_called_once_with(18, True, 18, filter_only=True)
+        handler.sessions.start.assert_called_once_with(18, True, 18, filter_only=True, auto_sync=False, auto_reconfig=False)
         self.assertEqual(handler.send.call_args.args[0], 303)
 
     def test_main_checkbox_submission(self):
@@ -54,7 +54,7 @@ class SessionCommandTests(unittest.TestCase):
         handler = Mock(path='/start', rfile=BytesIO(body),
                        headers={'Content-Length': str(len(body)), 'Host': 'localhost', 'Origin': 'http://localhost'})
         m.Handler.do_POST(handler)
-        handler.sessions.start.assert_called_once_with(18, False, 18, filter_only=False)
+        handler.sessions.start.assert_called_once_with(18, False, 18, filter_only=False, auto_sync=False, auto_reconfig=False)
         self.assertEqual(handler.send.call_args.args[0], 303)
 
     def test_no_file_appended(self):

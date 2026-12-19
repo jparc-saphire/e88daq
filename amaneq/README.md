@@ -119,6 +119,9 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --webhook <file> --apply --test-post
   python3 amaneq/monitor/sem_discord.py --metrics http://<listen>/metrics --data-dir <data dir> --webhook <file> --apply
   ```
+  With `--apply`, the optional `--alarm-dir` publishes new uncorrectable alarms
+  for [automatic recovery](../run-control/README.md#alarm-recovery). This can
+  trigger board reconfiguration in opted-in sessions. Test posts never publish.
 - `monitor/scaler_discord.py` (posting as "AMANEQ scaler monitor") posts jumps of the scaler rate per detector
   plane to a Discord channel. It reads only the collector's metrics and the run mark, sums the rates of the mapped
   channels of each plane (`e88_amaneq_channel_info{mapped="1"}`) and keeps one-minute means. The typical value of a

@@ -1,0 +1,191 @@
+"""Run-scoped AMANEQ recovery. No commands or executable paths come from an alarm."""
+import json
+import math
+import urllib.request
+import os
+from pathlib import Path
+import stat
+import tempfile
+import time
+
+SOURCES = ('seu', 'b2tt')
+
+
+def publish(directory, source, observed, *, since=None):
+    """Publish once at the rising edge, never on reminders or test posts."""
+    if source not in SOURCES:
+        raise ValueError('unknown alarm')
+    with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as f:
+        json.dump({'source': source, 'observed': observed, 'since': observed if since is None else since},
+                  f, allow_nan=False)
+    os.replace(f.name, Path(directory) / (source + '.json'))
+
+
+def hooks(out):
+    path = Path(out) / 'timeframe' / 'hooks.jsonl'
+    return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+
+def private_directory(directory):
+    if not directory:
+        return False
+    try:
+        meta = Path(directory).lstat()
+        return stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.geteuid() and not meta.st_mode & 0o022
+    except OSError:
+        return False
+
+
+def alarm(directory, state, run, since, now):
+    if not private_directory(directory):
+        return None
+    for source in SOURCES:
+        try:
+            path = Path(directory) / (source + '.json')
+            meta = path.lstat()
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                    or meta.st_mode & 0o022 or meta.st_size > 1024):
+                continue
+            event = json.loads(path.read_text())
+            stamp = event['observed']
+            if (event['source'] != source or type(stamp) not in (int, float)
+                    or not (since < stamp <= now and now - stamp <= 30)):
+                continue
+            last = hooks(state['out'])[-1]
+            if (last['event'] == 'post-run' and last['status'] == 'OK' and
+                    last['run_number'] == run and last['time'] <= event.get('since', stamp) <= stamp):
+                return source
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            continue
+    return None
+
+
+class Recovery:
+    """Advance only on authenticated owner polls. The caller holds the session lock."""
+
+    def __init__(self, state, run, source, end_id):
+        self.state = state
+        self.run = run
+        self.source = source
+        self.end_id = end_id
+        self.deadline = time.monotonic() + 180
+        self.job = None
+
+    def step(self, sessions, sent_end):
+        if time.monotonic() > self.deadline:
+            raise ValueError('Auto reconfig timed out')
+        old = sessions.state()
+        if old.get('out') != self.state['out']:
+            raise ValueError('Session changed')
+        if self.job is None:
+            if old.get('running'):
+                return 'stop'
+            if not sent_end:
+                raise ValueError('Session ended independently')
+            if 'returncode' not in old:
+                return 'closing'
+            report = old.get('report') or {}
+            expected = ('FILTER_ONLY' if old.get('filter_only') else
+                        'NO_FILE' if old.get('no_file') else 'CAPTURE_COMPLETED_REQUIRES_DECODE')
+            if (old['returncode'] != 0 or report.get('root_hbf_post') != 0
+                    or report.get('result') != expected or report.get('error')):
+                raise ValueError('Check session report and HBF')
+            tail = hooks(old['out'])[-3:]
+            if ([h.get('event') for h in tail] != ['post-run', 'pre-stop', 'post-stop']
+                    or tail[0].get('run_number') != self.run
+                    or any(h.get('status') != 'OK' or h.get('warning') or
+                           (h.get('runrecord') or {}).get('error') for h in tail)):
+                raise ValueError('Check STOP and file drain')
+            self.job = sessions.run_job('reconfig', automatic=True)
+            self.deadline = time.monotonic() + 600
+            return 'reconfiguring'
+        job = sessions.reconfig_state()
+        if job.get('pid') != self.job.pid:
+            raise ValueError('Reconfiguration job changed')
+        if job.get('running') or 'returncode' not in job:
+            return 'reconfiguring'
+        report = job.get('report') or {}
+        if (job['returncode'] != 0 or report.get('result') != 'READY' or not report.get('boards')
+                or not report.get('requests') or report.get('stuck') or report.get('not_ready') or report.get('error')):
+            raise ValueError('AMANEQ reconfiguration did not reach READY')
+        number = sessions.next_run_number()
+        if not self.run < number <= 999999:
+            raise ValueError('Check next run number')
+        sessions.start(number, old['no_file'], proposed=number, filter_only=old.get('filter_only', False),
+                       auto_sync=True, auto_reconfig=True, recovering=True)
+        return 'restarting'
+
+
+class HistogramWatch:
+    """Raise one edge while processed frames advance but B2TT records do not."""
+
+    def __init__(self, seconds):
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError('positive stall interval required')
+        self.seconds = seconds
+        self.previous = None
+        self.latched = False
+
+    def observe(self, now, generation, frames, records):
+        if (not generation or not all(type(v) in (float, int) and math.isfinite(v) and v >= 0
+                                      for v in (frames, records))):
+            raise ValueError('invalid monitor counters')
+        prev = self.previous
+        self.previous = (generation, frames, records)
+        if not prev or generation != prev[0] or records != prev[2] or frames <= prev[1]:
+            self.since = now
+            if prev and records > prev[2]:
+                self.latched = False
+        elif not self.latched and now - self.since >= self.seconds:
+            self.latched = True
+            return self.since
+        return None
+
+
+def monitor_sample(url):
+    def read(name):
+        with urllib.request.urlopen(url.rstrip('/') + '/' + name + '/root.json', timeout=2) as response:
+            return json.load(response)
+    generation = read('Control/generation')['fTitle']
+    frames = read('Summary/analyzer_frames')['fArray'][2]
+    records = read('DAQ/B2TT/record_types')['fEntries']
+    if generation != read('Control/generation')['fTitle']:
+        raise ValueError('histograms reset')
+    return generation, frames, records
+
+
+def main():
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(description='Publish B2TT stall edges for automatic recovery')
+    parser.add_argument('directory', type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--observed', type=float, help='original alarm UNIX time in seconds')
+    source.add_argument('--monitor', help='live monitor base URL, never a replay')
+    parser.add_argument('--stall-seconds', type=float)
+    args = parser.parse_args()
+    if args.observed is not None:
+        publish(args.directory, 'b2tt', args.observed)
+        return
+    if not args.stall_seconds or args.stall_seconds < 15:
+        parser.error('set --stall-seconds to at least 15 for the five-second poll')
+    watch = HistogramWatch(args.stall_seconds)
+    last = 0
+    while True:
+        try:
+            sample = monitor_sample(args.monitor)
+            now = time.time()
+            if not 0 < now - last < 15:
+                watch.previous = None
+            last = now
+            since = watch.observe(now, *sample)
+            if since is not None:
+                publish(args.directory, 'b2tt', now, since=since)
+        except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+            watch.previous = None
+            print('B2TT observation unavailable:', type(exc).__name__, file=sys.stderr, flush=True)
+        time.sleep(5)
+
+
+if __name__ == '__main__':
+    main()
