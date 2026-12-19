@@ -66,7 +66,7 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     the run file, with `runXXXXXX_sc.marks.tsv` and `runXXXXXX_sc.summary.json`. The run file is unchanged: the TimeFrameBuilder
     sends to the side output only when the filter can take the time frame. The summaries are copied into the chain report.
     `--prescale-filter N` runs the plain prescale (1 of N time frames, content not read, no parameters) the same way and writes
-    `runXXXXXX_ps.dat`. One side-output filter per session. Its kind (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `b2tt-sc-qa`, `trigger`, `prescale`, `off`) and N can be changed between runs:
+    `runXXXXXX_ps.dat`. One side-output filter per session. Its kind (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `b2tt-sc-qa`, `b2tt-sc-win`, `trigger`, `prescale`, `off`) and N can be changed between runs:
     the filter reads `run-settings.txt` in the output directory at every RUN (written at the start, replaced by the session page;
     `--initial-filter-settings KIND:N` makes the start value the settings of the previous session instead of the filter options),
     the file names keep the suffix of the session, and the summary of each run records the kind and N used.
@@ -118,8 +118,10 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
   - `--filter-kind b2tt-sc-qa --sc-filter-prescale 100` selects about 1% whole frames by run and TF hash and writes
     per-worker `.marks.tsv.timing.bin` files. Supply the calibrated slope with `--filter-b2tt-slope` or the parameter settings.
     See [the filter options and timing format](../online-filter/README.md#b2tt-with-timing-and-whole-frame-samples-b2tt-sc-qa).
+    `--filter-kind b2tt-sc-win` makes the same selection and keeps only time windows of the frames it keeps for a coincidence
+    ([windows](../online-filter/README.md#b2tt-with-time-windows-b2tt-sc-win)); the session page can select it between runs.
   - `--filter-without-file` (with `--no-file` and a side-output filter) keeps the filter instead of skipping it: the filter's files are then the only output of the
-    run (the live monitor remains available). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `b2tt-sc-qa`, `trigger`;
+    run (the live monitor remains available). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `b2tt-sc-qa`, `b2tt-sc-win`, `trigger`;
     the output files are named after it) and `--filter-workers N` runs N filter devices on the same `dqm` output, each with its own files (`_w1` ... `_wN`) and its own
     unbiased prescale (1 of N of the time frames it receives). One filter of the `sc-mrpc` kinds handles about 0.3 GB/s of time frames; the TimeFrameBuilder skips
     the time frames that no filter can take, so too few workers lose time frames (check for losses under load). Marks and summaries are written per worker.
