@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from test_session_server import m
 from test_sem_discord import sd, TWO
+from test_run_discord import discord
 import auto_reconfig as recovery
 
 
@@ -72,11 +73,12 @@ class RecoveryTests(unittest.TestCase):
     def test_notices_in_order_and_retry(self):
         self.fake_job('b2tt')
         send = Mock(side_effect=[False, True, True])
-        sd.relay_notices(self.root, send)
+        discord.relay_notices(self.root, send)
         self.assertEqual(send.call_count, 1)
-        sd.relay_notices(self.root, send)
-        sd.relay_notices(self.root, send)
-        first, retry, done = [c.args[0] for c in send.call_args_list]
+        discord.relay_notices(self.root, send)
+        discord.relay_notices(self.root, send)
+        first, retry, done = [c.args[0]['content'] for c in send.call_args_list]
+        self.assertEqual(send.call_args.args[0]['allowed_mentions'], {'parse': []})
         self.assertEqual(first, retry)
         self.assertIn('started', first)
         self.assertIn('B2TT', first)
@@ -86,15 +88,27 @@ class RecoveryTests(unittest.TestCase):
     def test_no_success_for_unready_board(self):
         self.fake_job('seu', ready=False)
         send = Mock(return_value=True)
-        sd.relay_notices(self.root, send)
+        discord.relay_notices(self.root, send)
         send.assert_called_once()
-        self.assertIn('SEU', send.call_args.args[0])
-        self.assertIn('started', send.call_args.args[0])
+        self.assertIn('SEU', send.call_args.args[0]['content'])
+        self.assertIn('started', send.call_args.args[0]['content'])
+
+    def test_sem_alarm_sender_leaves_daq_notices_alone(self):
+        self.fake_job('seu')
+        hook = Mock()
+        with patch.object(sd, '_discord', return_value=hook), patch.object(
+                sd.urllib.request, 'urlopen', return_value=io.BytesIO((TWO % (1, 0, 1, 0)).encode())):
+            sd.main(['--once', '--apply', '--webhook', 'fake', '--metrics', 'fake',
+                     '--data-dir', str(self.root), '--alarm-dir', str(self.root)])
+        hook.post.assert_called_once()
+        self.assertNotIn('Auto reconfigure started', str(hook.post.call_args))
+        self.assertTrue((self.root/'seu.json').exists())
+        self.assertEqual(len(list(self.root.glob('auto-*.notice'))), 2)
 
     def test_no_manual_notice(self):
         self.fake_job(None)
         send = Mock()
-        sd.relay_notices(self.root, send)
+        discord.relay_notices(self.root, send)
         send.assert_not_called()
 
     def test_start_form(self):

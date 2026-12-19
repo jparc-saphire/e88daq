@@ -1,6 +1,6 @@
 """Notify one Discord channel from the same run list as the Sheets workers."""
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import fcntl
 import getpass
 import http.client
@@ -238,6 +238,24 @@ def update_sizes(directory, db, path, comments):
             db.execute('DELETE FROM pending_size WHERE run=?', (number,))
 
 
+def relay_notices(directory, send):
+    """Deliver in job order. Keep pending files across outages and restarts."""
+    for path in sorted(directory.glob('auto-*.notice')):
+        match = re.fullmatch(r'auto-([0-9]{19})-([0-9]{1,6})-(seu|b2tt)-(0-started|1-ready)\.notice', path.name)
+        if not match:
+            continue
+        stamp, run, source, phase = match.groups()
+        reason = 'SEU uncorrectable' if source == 'seu' else 'B2TT histogram stalled'
+        status = ('started' if phase == '0-started'
+                  else 'completed successfully — all boards READY')
+        start = datetime.fromtimestamp(int(stamp) / 1e9, timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M:%S JST')
+        message = (f'**AMANEQ Auto reconfigure {status}**\n'
+                   f'E88 run {int(run):06d} | {reason} | Started {start}')
+        if not send({'content': message, 'allowed_mentions': {'parse': []}}):
+            return
+        path.unlink()
+
+
 def run(args):
     if args.configure:
         configure(args.configure)
@@ -266,6 +284,8 @@ def run(args):
                 scan(args.runlist, args.first, seen, db, send, args.comments)
                 if args.apply:
                     update_sizes(args.runlist, db, path, args.comments)
+                    if args.alarm_dir:
+                        relay_notices(args.alarm_dir, send)
                 delay = 5
             except Exception as exc:
                 if not args.watch:
@@ -288,6 +308,8 @@ def main():
     parser.add_argument('--webhook', type=Path, help='Private file containing the Discord webhook URL')
     parser.add_argument('--state', type=Path, help='Local delivery ledger')
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--alarm-dir', type=Path,
+                        help='Forward automatic reconfiguration notices to the run channel with --apply')
     parser.add_argument('--watch', action='store_true')
     parser.add_argument('--comments', action='store_true', help='Include DAQ comments in messages')
     args = parser.parse_args()
