@@ -44,6 +44,7 @@ sys.path.insert(0,str(ROOT/'nestdaq/lib'))
 from run_storage import output_path
 from online_analyzer import parse_http, port_free
 import run_settings
+import run_comments
 import release_info
 import runrecord
 
@@ -305,6 +306,7 @@ def main():
              'sources':{svc:{'key':role,'endpoint':setup['data_sources'][role]['endpoint'],'tdc_type':setup['data_sources'][role].get('tdc_type_label',runrecord.UNBOUND)} for svc,role in roles.items()},
              'software':{'nestdaq_prefix':str(a.prefix),'prefix_copy_manifest_sha256':manifest_sha,'binaries_sha256':binaries,'e88daq_commit':release.get('commit'),'e88daq_tag':release.get('tag')}}
     runrecord.write_context(a.output,context)
+    recovery_base=os.environ.pop(run_comments.RECOVERY_BASE,None)
     env=dict(os.environ);env['LD_LIBRARY_PATH']=f'{a.prefix}/lib64:{a.prefix}/lib:'+env.get('LD_LIBRARY_PATH','')
     procs={};logs={};hbf_attempted=False;hbf_off_attempted=False;report={'mode':('replay' if a.replay else 'live')+('+webctl' if a.webctl else ''),'hardware_control':'Root HBF gate' if a.set_hbfstate else 'none','setup_manifest':str(a.manifest),'hbf_events':[],'run_number':a.run_number,'data_file':None if a.no_file else str(data_file),'no_file':a.no_file,'tfb_out_buffer':None if a.no_file else (a.tfb_out_buffer or 1000),'sources':{},'states':{},'commands':{}}
     report['release']=release;report['run_list']=str(runrecord.runlist_dir(data_dir))
@@ -373,6 +375,8 @@ def main():
         else:raise RuntimeError('Redis not ready')
         r('TS.ADD','tfb-readiness','*',0)
         r('SET','run_info:run_number',a.run_number)
+        if a.webctl and not a.replay:
+            run_comments.restore_latest(recovery_base,port)
         # One pull socket with one distinct peer per STF source; no source cross-talk.
         endpoints=[('TimeFrameBuilder','out','push','bind'),('TimeFrameBuilder','in','pull','bind')]
         links=[]

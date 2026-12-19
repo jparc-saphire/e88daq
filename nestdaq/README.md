@@ -97,6 +97,8 @@ Normally these are started by `run-control/daqctl.py`, not by hand.
     The run comment is the Redis key `run_info:run_comment` of the session: the FileSink writes it into the header and trailer of
     the run file at RUN (at most 255 bytes). daq-webctl itself cannot set it, so the controller page sets it through the session page. Bind to 127.0.0.1 and reach it through an SSH tunnel
     or the password-protected proxy of the experiment portal.
+    When the session server restarts a session after automatic reconfiguration,
+    the launcher restores the latest saved comment in the new session Redis before starting devices.
     `daq-webctl` aborts when a browser drops its WebSocket abruptly; it keeps no state of its own, so the launcher restarts it
     (recorded as `webctl_restarts` in `report.json`) and the devices and the run continue.
   - Live monitoring works with or without a run file, including filter-only runs. Rebuild TimeFrameBuilder with

@@ -57,11 +57,10 @@ import redis_lite  # noqa: E402
 from e16_status import e16_snapshot  # noqa: E402
 import run_settings  # noqa: E402
 
-COMMENT_KEY = 'run_info:run_comment'
+from run_comments import COMMENT_KEY, clean_comment, latest_entry, session_environment  # noqa: E402
 BOARD_JOBS = {'prepare': 'SESSION_PREPARE_COMMAND', 'reconfig': 'SESSION_RECONFIG_COMMAND'}
 JOB_TEXT = {'prepare': 'preparing the boards', 'reconfig': 'reconfiguring the AMANEQ boards'}
 COMMENT_HISTORY_LIMIT = 500
-COMMENT_BYTES = 255  # the FileSink keeps 255 bytes (header and trailer field of 256 bytes)
 FILESINK_OPENED = re.compile(r'new file opened : (\S+)')
 FILESINK_RATE = re.compile(r'^\[(\d\d):(\d\d):(\d\d)\]\[[A-Z]+\]\s+in\[0\]: in: \d+ \(([0-9.eE+-]+) MB\)')
 FILESINK_CLOSED = re.compile(r'file: (\S+), n = \d+, compressed = \d+, raw = (\d+)')
@@ -133,33 +132,6 @@ def comment_history(base, limit=COMMENT_HISTORY_LIMIT):
     return {'comments': entries[:limit], 'truncated': len(entries) > limit}
 
 
-def latest_entry(base, name):
-    """Newest record (by its time) of the files <base>/*/<name> (one JSON object per line), or None."""
-    best = None
-    for path in Path(base).glob('*/' + name):
-        try:
-            lines = path.read_text().splitlines()
-        except OSError:
-            continue
-        for line in reversed(lines):
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(entry, dict) and (best is None or entry.get('time', 0) > best.get('time', 0)):
-                best = entry
-            break
-    return best
-
-
-def clean_comment(text):
-    """One line of at most 255 bytes (UTF-8); line breaks and tabs become spaces, other control characters are refused."""
-    text = ' '.join(text.replace('\t', ' ').splitlines()).strip()
-    if any(ord(c) < 32 or ord(c) == 127 for c in text):
-        raise ValueError('the comment contains control characters')
-    if len(text.encode()) > COMMENT_BYTES:
-        raise ValueError(f'the comment is longer than {COMMENT_BYTES} bytes ({len(text.encode())})')
-    return text
 BUSY = re.compile(r'(daqctl\.py|run-timeframe-chain\.py|run-board-chain\.sh|run-separate-stf\.py|AmQStrTdcSampler|'
                   r'/write_register|/set_hbfstate|/initialize|/reconfig_fpga|/reconfig_mzn|daq-webctl)(\s|$)')
 
@@ -617,7 +589,8 @@ class Sessions:
             command = session_command(self.env['SESSION_COMMAND'], run_number, out, no_file, settings, filter_only)
             log = open(self.base / f'{out.name}.log', 'w')
             self.proc = subprocess.Popen(['bash', '-c', command], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
-                                         start_new_session=True, env={**os.environ, **self.env})
+                                         start_new_session=True,
+                                         env=session_environment(self.env, self.base, recovering))
             self.sync.reset(auto_sync, auto_reconfig, recovering)
             if recovering:
                 self.sync.devices = self.recovery.devices
