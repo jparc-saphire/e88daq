@@ -379,7 +379,44 @@ Closing an observer has no effect. Closing or reloading the controlling page
 requests disarming without sending STOP. If the page disappears without
 delivering that request, the other pages show a warning after five seconds
 without a poll. They never take over automatically. Uncheck, verify E88,
-then enable tracking on the desired page. A new session starts off.
+then enable tracking on the desired page. Both options default to off on Start session.
+Under Recording mode select **Auto sync mode (E16)** to arm the first
+controller page opened for this session. Complete the initial setup manually.
+The optional **Auto reconfig (AMANEQ)** setting follows the controller switch
+in both directions for this session. Switching off cancels remaining steps.
+A command already issued, including a board job, can still finish.
+
+#### Alarm recovery
+
+Configure the standard **Reconfigure all AMANEQ boards** command and
+`SESSION_ALARM_DIR` before selecting this option. Use a dedicated private
+directory owned by the session account (mode 0700), shared with trusted
+publishers running with the same UID and synchronized clocks. These publishers
+can cause real board writes. Check their inputs before enabling recovery.
+Keep the session server reachable through the same proxy while webctl is down.
+
+* Add `--alarm-dir "$SESSION_ALARM_DIR"` to the live SEM Discord monitor
+  with `--apply`. Fresh uncorrectable edges qualify independently of delivery.
+* From the B2TT stall detector call
+  `python3 nestdaq/lib/auto_reconfig.py "$SESSION_ALARM_DIR" --observed "$ALARM_UNIX_SECONDS"`
+  once per new stall using its original timestamp in seconds. Never forward
+  reminders, test posts, or clears. Alternatively run the same script with
+  `--monitor "$LIVE_MONITOR_URL" --stall-seconds "$STALL_SECONDS"` in place of
+  `--observed`. Choose at least 15 seconds. This detector samples every five
+  seconds and requires advancing analyzer frames with unchanged B2TT record
+  entries in the same generation. A frozen monitor alone cannot trigger it.
+
+Only fresh events (at most 30 seconds old) during a tracked run after arming
+qualify. Keep the controller open. It requests STOP, RESET TASK, RESET DEVICE
+and END in order. Recovery requires clean hooks, file drain and session report,
+HBF off, and a successful reconfiguration with all boards READY. It starts a
+new session with the next local run number and the same recording mode.
+The controller reloads, waits for matching service names and device counts,
+initializes and follows E16 again. E16 STOPPED leaves E88 READY.
+No forced termination is used. A failed check, a stop exceeding three minutes,
+a reconfiguration exceeding ten minutes or another alarm within ten minutes
+of the attempt requires manual inspection. Check both DAQs and the session
+report before taking over. A repeated alarm can leave E88 running.
 
 For direct Redis reads, unset `E16_STATUS_FILE` and set `E16_SOURCE=redis`.
 Supply `E16_METRICS_HOST`, `E16_METRICS_PORT`, `E16_METRICS_DB` and

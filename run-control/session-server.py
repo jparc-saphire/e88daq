@@ -51,6 +51,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'nestdaq/lib'))
+import auto_reconfig  # noqa: E402
+from auto_reconfig import private_directory  # noqa: E402
 import redis_lite  # noqa: E402
 from e16_status import e16_snapshot  # noqa: E402
 import run_settings  # noqa: E402
@@ -294,15 +296,20 @@ class SyncMode:
         self.lock = threading.Lock()
         self.reset()
 
-    def reset(self):
+    def reset(self, armed=False, reconfig=False, resume=False, note=''):
         with self.lock:
+            self.pending = armed
+            self.preference = self.reconfig = armed and reconfig
+            self.resume = armed and resume
+            self.devices = ''
             self.token = None
             self.version = secrets.token_hex(16)
             self.seen = 0
-            self.note = ''
+            self.note = note
 
     def _status(self):
-        return dict(version=self.version, enabled=self.token is not None,
+        return dict(version=self.version, enabled=self.pending or self.token is not None,
+                    pending=self.pending, devices=self.devices, preference=self.preference, reconfig=self.reconfig, resume=self.resume,
                     waiting=self.token is not None and time.monotonic() - self.seen >= 5,
                     note=self.note)
 
@@ -313,10 +320,14 @@ class SyncMode:
     def change(self, enable, version, token):
         with self.lock:
             # Compare and set: a delayed click or unload must not change a newer owner.
-            if version != self.version or enable == (self.token is not None):
+            if version != self.version or (not self.pending and enable == (self.token is not None)):
                 return {'mode': self._status(), 'changed': False}
             if enable and not re.fullmatch('[0-9a-f]{32}', token):
                 raise ValueError('Invalid controller')
+            self.pending = False
+            self.reconfig = enable and self.preference
+            if not enable:
+                self.resume = False
             self.token = token if enable else None
             self.version = secrets.token_hex(16)
             self.seen = time.monotonic()
@@ -345,7 +356,10 @@ class Sessions:
         self.base = Path(env['SESSION_OUT_BASE'])
         self.data = Path(env['SESSION_DATA_DIR'])
         self.base.mkdir(parents=True, exist_ok=True)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.recovery = None
+        self.armed_at = 0
+        self.last_attempt = 0
         self.proc = None
         self.current = self.base / 'current.json'
         self.prepare_file = self.base / 'prepare.json'
@@ -408,12 +422,22 @@ class Sessions:
     def reconfig_state(self):
         return self.job_state('reconfig')
 
+    def expire_recovery(self):
+        with self.lock:
+            if self.recovery and time.monotonic() > self.recovery.deadline:
+                self.recovery = None
+                self.sync.reset(note='Off / Auto reconfig timed out. Check E88 manually.')
+
     def job_running(self):
         """The board job that is running now, or None."""
         return next((kind for kind in BOARD_JOBS if self.job_state(kind).get('running')), None)
 
-    def run_job(self, kind):
+    def run_job(self, kind, automatic=False):
         with self.lock:
+            if not automatic:
+                self.expire_recovery()
+            if self.recovery and not automatic:
+                raise ValueError('Auto reconfig in progress')
             if not self.job_command(kind):
                 raise ValueError(f'{BOARD_JOBS[kind]} is not set')
             if self.state().get('running'):
@@ -482,6 +506,7 @@ class Sessions:
     def page_state(self):
         """What the session page polls: a signature that changes when the page itself must be redrawn (a session or
         a prepare starts, becomes ready, or ends), and the run number to propose now."""
+        self.expire_recovery()
         s, p, r = self.state(), self.prepare_state(), self.reconfig_state()
         signature = json.dumps([bool(s.get('running')), bool(s.get('controller_up')), s.get('pid'), s.get('ended'),
                                 bool(p.get('running')), p.get('pid'), p.get('ended'),
@@ -500,10 +525,18 @@ class Sessions:
             return None
         return f'{kind}:{prescale}'
 
-    def start(self, run_number, no_file=False, proposed=None, filter_only=False):
+    def start(self, run_number, no_file=False, proposed=None, filter_only=False,
+              auto_sync=False, auto_reconfig=False, recovering=False):
+        if auto_reconfig and not (auto_sync and self.reconfig_command() and
+                                  private_directory(self.env.get('SESSION_ALARM_DIR'))):
+            raise ValueError('Auto reconfig needs Auto sync, alarm directory and reconfiguration command')
         if filter_only:
             no_file = True
         with self.lock:
+            if not recovering:
+                self.expire_recovery()
+            if self.recovery and not recovering:
+                raise ValueError('Auto reconfig in progress')
             if proposed is not None and run_number == proposed and self.next_run_number() != proposed:
                 raise ValueError(f'run {proposed} was proposed but the latest used run number changed (now propose '
                                  f'{self.next_run_number()}); check the run number and start again')
@@ -527,9 +560,14 @@ class Sessions:
             log = open(self.base / f'{out.name}.log', 'w')
             self.proc = subprocess.Popen(['bash', '-c', command], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                          start_new_session=True, env={**os.environ, **self.env})
-            self.sync.reset()
+            self.sync.reset(auto_sync, auto_reconfig, recovering)
+            if recovering:
+                self.sync.devices = self.recovery.devices
+            self.armed_at = time.time()
+            self.recovery = None
             info = {'pid': self.proc.pid, 'run_number': run_number, 'out': str(out), 'log': log.name,
                     'command': command, 'started': time.time(), 'ended': None, 'no_file': no_file,
+                    'auto_sync': auto_sync, 'auto_reconfig': auto_reconfig,
                     'filter_only': filter_only, 'filter_settings': 'b2tt-sc-qa:100' if filter_only else settings}
             self.current.write_text(json.dumps(info))
             threading.Thread(target=self._watch, args=(self.proc, log, self.current), daemon=True).start()
@@ -546,14 +584,61 @@ class Sessions:
             return None
         return value if re.fullmatch('[0-9a-f]{32}', value) else None
 
+    def advance_recovery(self, token, version, run, sent_end, sample, devices):
+        with self.lock:
+            if not token or self.sync.token != token or self.sync.version != version:
+                return {'disarmed': True, 'mode': self.sync.status()}
+            if not self.sync.reconfig:
+                return sample
+            try:
+                if not self.recovery:
+                    if not re.fullmatch('[0-9]{1,6}', run) or 'error' in sample:
+                        return sample
+                    state = self.state()
+                    end_id = self.end_id(state)
+                    if not end_id:
+                        return sample
+                    now = time.time()
+                    source = auto_reconfig.alarm(self.env['SESSION_ALARM_DIR'], state, int(run),
+                                                  self.armed_at, now)
+                    if not source:
+                        return sample
+                    if self.last_attempt and time.monotonic() - self.last_attempt < 600:
+                        raise ValueError('Repeated alarm within ten minutes. Check boards manually')
+                    if not devices or len(devices) > 4096:
+                        raise ValueError('Missing device summary')
+                    self.last_attempt = time.monotonic()
+                    self.recovery = auto_reconfig.Recovery(state, int(run), source, end_id)
+                    self.recovery.devices = devices
+                    self.log_recovery(source + ' alarm', state['out'])
+                plan = self.recovery
+                phase = plan.step(self, sent_end)
+                return {'recovery': phase, 'source': plan.source, 'run': plan.run}
+            except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
+                self.recovery = None
+                self.sync.reset(note='Off / Auto reconfig failed: ' + str(exc))
+                return {'disarmed': True, 'mode': self.sync.status(), 'error': str(exc)}
+
+    def log_recovery(self, reason, out):
+        with (self.base / 'sessions.jsonl').open('a') as log:
+            log.write(json.dumps(dict(action='auto-reconfig', reason=reason, out=out, time=time.time())) + '\n')
+
     def change_sync(self, end_id, enable, version, token):
         with self.lock:
             state = self.state()
+            if self.recovery and not enable and end_id == self.recovery.end_id:
+                result = self.sync.change(False, version, token)
+                if result['changed']:
+                    self.recovery = None
+                return result
             if not end_id or end_id != self.end_id(state):
                 raise ValueError('Session changed. Reload the controller.')
             if (Path(state['out']) / 'timeframe' / f'force-end-{end_id}.request').exists():
                 raise ValueError('Session ending')
-            return self.sync.change(enable, version, token)
+            result = self.sync.change(enable, version, token)
+            if enable and result['changed']:
+                self.armed_at = time.time()
+            return result
 
     def force_end(self, candidate):
         with self.lock:
@@ -563,6 +648,7 @@ class Sessions:
             # The owning launcher checks only its own request, even after a restart.
             request = Path(state['out']) / 'timeframe' / f'force-end-{candidate}.request'
             request.touch(exist_ok=False)
+            self.recovery = None
             self.sync.reset()
 
     def recording(self):
@@ -573,10 +659,15 @@ class Sessions:
         FileSink's next write then waits for the server (seconds when the server is busy), which stops the data flow."""
         s = self.state()
         info = {'session_running': bool(s.get('running')), 'no_file': bool(s.get('no_file'))}
-        end_id = self.end_id(s)
+        self.expire_recovery()
+        plan = self.recovery
+        end_id = plan.end_id if plan else self.end_id(s)
+        if plan:
+            info['recovering'] = plan.source
         if end_id:
             info['end_id'] = end_id
             info['sync'] = self.sync.status()
+            info['controller_up'] = s.get('controller_up', False)
             info['ending'] = (Path(s['out']) / 'timeframe' / f'force-end-{end_id}.request').is_file()
         if s.get('filter_only'):
             info['filter_only'] = True
@@ -695,7 +786,7 @@ class Sessions:
         with self.lock:
             info = json.loads(path.read_text())
             if info.get('pid') == proc.pid:
-                if path == self.current:
+                if path == self.current and not self.recovery:
                     self.sync.reset()
                 info.update(ended=time.time(), returncode=proc.returncode)
                 path.write_text(json.dumps(info))
@@ -741,6 +832,15 @@ SCRIPT = '''<script>
     document.getElementById('recording-mode').addEventListener('change', updateMode);
     updateMode();
   }
+  var sync = document.getElementById('start-sync'), recovery = document.getElementById('start-reconfig');
+  if (sync && recovery) {
+    function updateRecovery() {
+      if (!sync.checked) recovery.checked = false;
+      recovery.disabled = !sync.checked || recovery.dataset.available !== 'yes';
+    }
+    sync.addEventListener('change', updateRecovery);
+    updateRecovery();
+  }
   function tick() {
     fetch('page-state.json', {cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
       if (!j) return;
@@ -772,6 +872,13 @@ def render_page(sessions, message=''):
     if message:
         parts.append(f'<div class="box bad">{esc(message)}</div>')
     refresh = ''
+    mode = sessions.sync.status()
+    if not mode['enabled'] and mode['note']:
+        parts.append(f'<div class="box bad">{esc(mode["note"])}</div>')
+    plan = sessions.recovery
+    if plan:
+        parts.append(f'<div class="box">Auto reconfig in progress ({esc(plan.source)}). '
+                     'Keep the controlling page open. Switch Auto sync off there to cancel remaining steps.</div>')
     if s.get('running'):
         if s['controller_up']:
             nofile = (' <b>Filter only. No main file.</b>' if s.get('filter_only') else
@@ -833,6 +940,7 @@ says "prepare required"). Boards that are READY are not touched.</span>{done}</f
                              f'<code>{esc(kind)}</code>, prescale <code>{esc(factor)}</code>. Change them in the controller.{off}</span>')
         else:
             settings_note = '<span class="muted main-note">Keep every time frame. The filter starts as given by the session command.</span>'
+        available = bool(sessions.reconfig_command() and private_directory(sessions.env.get('SESSION_ALARM_DIR')))
         parts.append(f'''<form class="box" method="post" action="start">
 <label>Run number <input type="number" id="run_number" name="run_number" min="1" max="999999" required value="{proposed}"></label>
 <input type="hidden" id="proposed" name="proposed" value="{proposed}"> <span id="run-hint" class="muted"></span>
@@ -846,6 +954,12 @@ says "prepare required"). Boards that are READY are not touched.</span>{done}</f
 </div>
 <label class="mode"><input type="radio" name="recording" value="none" autocomplete="off"> <b>Do not write data files</b>
 <span class="muted">Monitoring only. No main file or filter output.</span></label>
+</fieldset>
+<fieldset><legend>Automation</legend>
+<label><input type="checkbox" id="start-sync" name="auto_sync" value="1" autocomplete="off"> Auto sync mode (E16)</label>
+<div style="margin-left:1.5em"><label><input type="checkbox" id="start-reconfig" name="auto_reconfig" value="1"
+ data-available="{'yes' if available else 'no'}" autocomplete="off" disabled> Auto reconfig (AMANEQ)</label>
+<div class="muted">{'SEU or B2TT stall: stop, reconfigure all AMANEQ boards and resume with E16. Keep the controller open.' if available else 'Alarm input or reconfiguration command not configured.'}</div></div>
 </fieldset>
 <button type="submit">Start session</button></form>''')
         if sessions.reconfig_command():
@@ -960,6 +1074,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(409, json.dumps({'error': str(exc)}), 'application/json')
                 return self.send(200, json.dumps(result), 'application/json')
             result = self.sessions.sync.poll(token, version, form.get('note', [''])[0])
+            if action == 'track' and not result.get('disarmed'):
+                result = self.sessions.advance_recovery(token, version, form.get('run', [''])[0],
+                                                        form.get('sent_end', [''])[0] == '1', result,
+                                                        form.get('devices', [''])[0])
             elapsed_ms = (time.monotonic() - started) * 1000
             if elapsed_ms >= 500:
                 poll_id = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('poll', [''])[0]
@@ -986,7 +1104,8 @@ class Handler(BaseHTTPRequestHandler):
             proposed = form.get('proposed', [''])[0]
             mode = recording_mode(form)
             self.sessions.start(run_number, mode != 'main', int(proposed) if proposed.isdigit() else None,
-                                filter_only=mode == 'filter')
+                                filter_only=mode == 'filter', auto_sync=form.get('auto_sync') == ['1'],
+                                auto_reconfig=form.get('auto_reconfig') == ['1'])
         except (ValueError, OSError) as exc:
             return self.send(409, render(self.sessions, f'Not started: {exc}'))
         self.send(303, '', headers=[('Location', './')])
