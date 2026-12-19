@@ -108,7 +108,10 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   metrics and the DAQ run mark `<data dir>/.daq-active`, and never accesses a board. While an FPGA reports the
   alarm it posts a message, repeated every minute while a run is being taken and every five minutes otherwise
   (`--running-interval`, `--stopped-interval`); a newly raised FPGA is posted at once, and one message reports the
-  clear. An FPGA the collector did not report is kept as raised. Mentions are disabled. The webhook file is the one
+  clear only when every alarmed FPGA reads 0 in a fresh sample (`--max-age`, 300 s by default); an FPGA the
+  collector did not report, or reported from an older sample, is kept as raised, and FPGAs that recover while
+  others stay raised are named in that final message. The receiver and the primary are named with their kind, for
+  example `receiver/base (B2TT Receiver)`. Mentions are disabled. The webhook file is the one
   written by `../run-control/run_discord.py --configure`. Without `--apply` the messages are only printed:
 
   ```sh

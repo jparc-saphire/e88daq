@@ -5,6 +5,9 @@ Reads only the metrics of the scaler collector (amaneq-monitor.py with a `sem` s
 (<data dir>/.daq-active). It never accesses a board. While any FPGA reports the uncorrectable alarm, it posts a
 message, then repeats it every --running-interval seconds while a run is being taken and every --stopped-interval
 seconds otherwise. A newly raised FPGA is posted at once, and one message reports that all alarms are cleared.
+An alarm counts as cleared only from a fresh sample (sample_age_seconds within --max-age) that reads 0: an FPGA that is
+not read (stopped board, missing or stale sample) stays raised. FPGAs are named board/fpga, with the board kind
+(B2TT Receiver, MIKUMARI Primary) when the collector reports it.
 Nothing is done to the boards: an uncorrectable error needs a reconfiguration, which is an operator decision.
 
 Without --apply the messages are only printed. The webhook file is the one written by
@@ -23,6 +26,8 @@ HERE = Path(__file__).resolve().parent
 JST = timezone(timedelta(hours=9))
 NAME = 'AMANEQ SEU monitor'   # sender name shown in Discord and title of the messages
 ALARM = re.compile(r'^e88_amaneq_sem_alarm\{([^}]*)\} (\S+)$')
+AGE = re.compile(r'^e88_amaneq_sem_sample_age_seconds\{([^}]*)\} (\S+)$')
+INFO = re.compile(r'^e88_amaneq_sem_target_info\{([^}]*)\} (\S+)$')
 LABEL = re.compile(r'(\w+)="([^"]*)"')
 
 
@@ -43,23 +48,37 @@ def _runrecord():
     return _load('runrecord', HERE.parent.parent / 'nestdaq' / 'lib' / 'runrecord.py')
 
 
-def uncorrectable(text):
-    """({'board/fpga'} with the uncorrectable alarm at 1, {'board/fpga'} with the alarm reported at all).
-
-    The collector reports the alarm only for an FPGA it has just read; a missing alarm is not a cleared one.
-    """
-    raised, seen = set(), set()
+def _rows(pattern, text):
     for line in text.splitlines():
-        m = ALARM.match(line)
-        if not m:
+        m = pattern.match(line)
+        if m:
+            labels = dict(LABEL.findall(m.group(1)))
+            yield labels, labels.get('board', '') + '/' + labels.get('fpga', ''), m.group(2)
+
+
+def uncorrectable(text, max_age=None):
+    """({'board/fpga'} with the uncorrectable alarm at 1, {'board/fpga'} whose alarm is known from a fresh sample).
+
+    The collector reports the alarm only for an FPGA it has read; a missing alarm is not a cleared one. With max_age,
+    a sample older than max_age seconds (or without an age) does not count as seen, so it cannot clear an alarm;
+    an alarm at 1 counts as raised whatever its age.
+    """
+    ages = {name: float(value) for _, name, value in _rows(AGE, text)}
+    raised, seen = set(), set()
+    for labels, name, value in _rows(ALARM, text):
+        if labels.get('alarm') != 'uncorrectable':
             continue
-        labels = dict(LABEL.findall(m.group(1)))
-        if labels.get('alarm') == 'uncorrectable':
-            name = labels['board'] + '/' + labels['fpga']
+        if float(value) == 1:
+            raised.add(name)
+        if max_age is None or ages.get(name, float('inf')) <= max_age:
             seen.add(name)
-            if float(m.group(2)) == 1:
-                raised.add(name)
-    return raised, seen
+    return raised, seen | raised
+
+
+def kinds(text):
+    """{'board/fpga': board kind} of the boards that are not Str-HRTDC (receiver, root)."""
+    return {name: labels['kind'] for labels, name, _ in _rows(INFO, text)
+            if labels.get('role') not in (None, 'hrtdc') and labels.get('kind')}
 
 
 def clock(t):
@@ -73,9 +92,16 @@ class Notifier:
         self.send = send
         self.intervals = {True: running_interval, False: stopped_interval}
         self.since = {}          # FPGA -> first time seen raised
+        self.recovered = set()   # FPGAs cleared while others are still raised (named in the final clear message)
         self.last_post = None    # time of the last alarm post that went out
+        self.kinds = {}          # FPGA -> board kind shown next to its name
 
-    def step(self, now, raised, running, seen=None):
+    def label(self, name):
+        return f'{name} ({self.kinds[name]})' if name in self.kinds else name
+
+    def step(self, now, raised, running, seen=None, kinds=None):
+        if kinds:
+            self.kinds.update(kinds)
         if seen is not None:   # an FPGA raised before and not reported now stays raised
             raised = raised | (set(self.since) - seen)
         new = raised - set(self.since)
@@ -83,18 +109,22 @@ class Notifier:
             self.since[name] = now
         if not raised:
             if self.since:
-                text = f'**{NAME}**: the SEM uncorrectable alarm is cleared on ' + ', '.join(sorted(self.since)) + '.'
+                names = sorted(set(self.since) | self.recovered)
+                text = (f'**{NAME}**: the SEM uncorrectable alarm is cleared on every FPGA: '
+                        + ', '.join(self.label(n) for n in names) + '.')
                 if self.send(text):
-                    self.since, self.last_post = {}, None
+                    self.since, self.recovered, self.last_post = {}, set(), None
                     return text
             return None
         for name in set(self.since) - raised:
             del self.since[name]
+            self.recovered.add(name)
+        self.recovered -= raised
         due = self.last_post is None or now - self.last_post >= self.intervals[running]
         if not (new or due):
             return None
         lines = [f'**{NAME}: SEM uncorrectable error** ({"DAQ running" if running else "DAQ stopped"})']
-        lines += [f'- {name}: since {clock(self.since[name])}' for name in sorted(raised)]
+        lines += [f'- {self.label(name)}: since {clock(self.since[name])}' for name in sorted(raised)]
         lines.append('The FPGA needs a reconfiguration. Nothing is done to the board automatically. '
                      f'Repeats every {self.intervals[running] // 60} min while the alarm stays.')
         text = '\n'.join(lines)
@@ -112,6 +142,8 @@ def main(argv=None):
     ap.add_argument('--running-interval', type=int, default=60)
     ap.add_argument('--stopped-interval', type=int, default=300)
     ap.add_argument('--poll', type=float, default=10)
+    ap.add_argument('--max-age', type=float, default=300,
+                    help='a sample older than this (seconds) cannot clear an alarm (default 300)')
     ap.add_argument('--once', action='store_true', help='check once and exit')
     ap.add_argument('--apply', action='store_true', help='post to Discord (otherwise print only)')
     ap.add_argument('--test-post', action='store_true', help='post one test message and exit (with --apply)')
@@ -149,8 +181,8 @@ def main(argv=None):
             if failing:
                 print('#I: sem-discord: metrics readable again', file=sys.stderr, flush=True)
             failing = False
-            raised, seen = uncorrectable(text)
-            notifier.step(time.time(), raised, runrecord.daq_active(a.data_dir) is not None, seen)
+            raised, seen = uncorrectable(text, a.max_age)
+            notifier.step(time.time(), raised, runrecord.daq_active(a.data_dir) is not None, seen, kinds(text))
         except OSError as error:
             if not failing:
                 print(f'#W: sem-discord: metrics unreadable: {error}', file=sys.stderr, flush=True)
