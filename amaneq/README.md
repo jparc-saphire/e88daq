@@ -125,6 +125,9 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   forwards job start and completion notices to the run channel. The SEM
   worker continues to report FPGA alarms and clears to its own channel.
   Test posts and dry runs leave the queue untouched.
+  `--ignore-fpga <fpga>` (repeatable, for example `--ignore-fpga up --ignore-fpga low`) leaves the FPGAs with
+  that `fpga` label out of both the posts and the recovery alarms. A base reconfiguration does not reload the
+  HR-TDC mezzanines, so it cannot clear their alarm. The collector and the dashboard still show them.
 - `monitor/scaler_discord.py` (posting as "AMANEQ scaler monitor") posts jumps of the scaler rate per detector
   plane to a Discord channel. It reads only the collector's metrics and the run mark, sums the rates of the mapped
   channels of each plane (`e88_amaneq_channel_info{mapped="1"}`) and keeps one-minute means. The typical value of a

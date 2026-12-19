@@ -37,6 +37,19 @@ class SemDiscordTest(unittest.TestCase):
         self.assertEqual(seen, {'hrtdc30/base', 'hrtdc31/low', 'hrtdc32/up'})
         self.assertEqual(sd.uncorrectable(''), (set(), set()))
 
+    def test_ignored_fpgas_are_left_out(self):
+        raised, seen = sd.uncorrectable(METRICS, ignore={'up', 'low'})
+        self.assertEqual((raised, seen), ({'hrtdc30/base'}, {'hrtdc30/base'}))
+        self.assertEqual(sd.main(['--metrics', 'http://127.0.0.1:1/metrics', '--data-dir', '.', '--once',
+                                  '--ignore-fpga', 'up', '--ignore-fpga', 'low']), 0)
+        with tempfile.TemporaryDirectory() as d:
+            edges = sd.RecoveryEdges(Path(d))
+            text = METRICS + 'e88_amaneq_sem_sample_age_seconds{board="hrtdc32",fpga="up"} 1\n'
+            edges.observe(text, 100, 300, {'up'})
+            self.assertFalse((Path(d) / 'seu.json').exists())
+            edges.observe(text, 101, 300)
+            self.assertTrue((Path(d) / 'seu.json').exists())
+
     def test_missing_alarm_is_not_a_clear(self):
         rec = Recorder()
         n = sd.Notifier(rec)
