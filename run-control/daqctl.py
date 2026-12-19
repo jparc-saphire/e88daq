@@ -271,7 +271,7 @@ def main(argv=None):
     ap.add_argument('--e88-param', help='E88 parameter index for the SC filter (required with --sc-filter-prescale) and the online analyzer')
     ap.add_argument('--prescale-filter', type=int, metavar='N', help='timeframe run: also write run<NNNNNN>_ps.dat with 1 of N time frames (plain prescale on the side output)')
     ap.add_argument('--analyzer-http', metavar='ADDR:PORT', help='timeframe run: run the sampled live monitor and serve its histograms here')
-    ap.add_argument('--filter-kind', choices=['sc', 'sc-mrpc', 'sc-mrpc-pairs', 'e16-sc', 'b2tt-sc', 'b2tt-sc-qa', 'trigger'], default='sc', help='timeframe run: kind of the side-output filter given by --sc-filter-prescale at the start')
+    ap.add_argument('--filter-kind', choices=['sc', 'sc-mrpc', 'sc-mrpc-pairs', 'e16-sc', 'b2tt-sc', 'b2tt-sc-qa', 'b2tt-sc-win', 'trigger'], default='sc', help='timeframe run: kind of the side-output filter given by --sc-filter-prescale at the start')
     ap.add_argument('--filter-sc-pair-window', type=float, metavar='NS', help='timeframe run: SC pair window of the side-output filter [ns] (default: sc_pair_window of the E88 settings); see run-timeframe-chain.py')
     ap.add_argument('--filter-mrpc-pair-window', type=float, metavar='NS', help='timeframe run: MRPC pair window of the side-output filter [ns] (default: mrpc_pair_window of the E88 settings)')
     ap.add_argument('--filter-sc-mrpc-window', metavar='LO,HI', help='timeframe run: t(MRPC pair) - t(SC pair) range of the side-output filter [ns] (default: e88sw_mrpc of the E88 settings); write --filter-sc-mrpc-window=LO,HI when LO is negative')

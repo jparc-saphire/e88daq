@@ -135,7 +135,7 @@ def filter_label(record):
     kind = settings.get('kind_at_start')
     if kind == 'off':
         return 'Off'
-    names = {'b2tt-sc-qa': 'B2TT-E16 and SC-OR', 'b2tt-sc': 'B2TT-E16 and SC',
+    names = {'b2tt-sc-qa': 'B2TT-E16 and SC-OR', 'b2tt-sc-win': 'B2TT-E16 and SC-OR, time windows', 'b2tt-sc': 'B2TT-E16 and SC',
              'sc': 'SC', 'sc-mrpc': 'SC and MRPC', 'sc-mrpc-pairs': 'SC and MRPC pairs',
              'e16-sc': 'E16 and SC', 'trigger': 'E88 trigger', 'prescale': 'Prescale only'}
     if not isinstance(kind, str) or kind not in names:
