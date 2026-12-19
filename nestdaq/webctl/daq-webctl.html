@@ -962,6 +962,19 @@
 
         let syncMode = null, syncEpoch = 0, syncChanging = false;
 
+        const stopStorage = 'daq.webctl.stop';
+        function ReadStopProgress() {
+            try {
+                const raw = sessionStorage.getItem(stopStorage);
+                if (!raw) return null;
+                sessionStorage.removeItem(stopStorage);
+                if (performance.getEntriesByType('navigation')[0].type !== 'reload') return null;
+                const saved = JSON.parse(raw);
+                if ([1, 2, 3].includes(saved.index) && saved.deadline > Date.now()) return saved;
+            } catch (_) { /* No tab storage or navigation timing available. */ }
+            return null;
+        }
+        let stopProgress = ReadStopProgress();
         let reloadRequested = false;
         function ObserveSync(info) {
             // A disconnected tab may have lost its local owner during recovery.
@@ -985,6 +998,13 @@
             }
             if (info && info.recovering && info.end_id === pageSession) {
                 ShowSync(info.sync);
+                if (stopProgress && !syncClient && !forcePending && !info.ending &&
+                    info.sync.enabled && info.sync.reconfig && stopProgress.end === pageSession &&
+                    stopProgress.version === info.sync.version) {
+                    const saved = stopProgress;
+                    stopProgress = null;
+                    ChangeSync(true, false, saved);
+                }
                 if (syncClient && syncClient.sentEnd)
                     syncNote.textContent = 'Auto reconfig / server waiting for ' + info.recovery_wait;
                 return;
@@ -1020,7 +1040,7 @@
             }
         }
 
-        async function ChangeSync(enable, leaving = false) {
+        async function ChangeSync(enable, leaving = false, saved = null) {
             if (syncChanging || !syncMode || !pageSession) return;
             const token = enable ? Array.from(crypto.getRandomValues(new Uint8Array(16)),
                 x => x.toString(16).padStart(2, '0')).join('') : '';
@@ -1032,13 +1052,21 @@
             syncNote.textContent = enable ? 'Enabling...' : 'Disabling...';
             try {
                 const response = await fetch('session/auto-sync', {method:'POST', keepalive:leaving,
-                    body:new URLSearchParams({action:enable ? 'on' : 'off', version:syncMode.version,
+                    body:new URLSearchParams({action:saved ? 'resume-stop' : enable ? 'on' : 'off',
+                                              ...(saved ? {reload_key:saved.key} : {}), version:syncMode.version,
                                               end_id:pageSession, token})});
                 const result = await response.json();
                 if (!response.ok || !result.mode) throw Error(result.error || 'Shared status unavailable');
                 if (enable && result.changed && result.mode.enabled && !forcePending) {
                     syncClient = {token, version:result.mode.version, reconfig:result.mode.reconfig,
                                   devices:result.mode.devices, initializing:result.mode.resume, recheck:result.mode.resume};
+                    if (saved) {
+                        syncClient.recovering = true;
+                        syncClient.initializing = false;
+                        syncClient.reloadKey = result.reload_key;
+                        syncClient.restoreDevices = result.devices;
+                        syncClient.sequence = {index:saved.index, deadline:saved.deadline};
+                    }
                     syncNote.textContent = 'Checking E16...';
                 }
                 ShowSync(result.mode);
@@ -1224,8 +1252,13 @@
         function RecoverSession(client, sample) {
             client.recovering = true;
             client.endAuthorized = sample.end_authorized;
+            client.reloadKey = sample.reload_key;
             syncNote.textContent = 'Auto reconfig / ' + sample.source + ' / ' + sample.recovery;
             if (sample.recovery === 'stop' && !client.sentEnd) {
+                if (client.restoreDevices && DeviceCounts() !== client.restoreDevices) {
+                    syncNote.textContent = 'Auto reconfig / waiting for the original devices';
+                    return;
+                }
                 if (latestRunNumber !== sample.run) throw Error('Run changed during auto reconfig');
                 DriveSequence(client, ['STOP', 'RESET TASK', 'RESET DEVICE', 'END']);
             }
@@ -1304,7 +1337,21 @@
             return ChangeSync(syncBox.checked);
         };
         window.addEventListener('pagehide', () => {
-            if (syncClient && !syncClient.sentEnd) ChangeSync(false, true);
+            const client = syncClient;
+            if (!client || client.sentEnd) return;
+            // Save only a single-use recovery key. Never persist the command token.
+            if (client.recovering && client.reloadKey && client.sequence &&
+                [1, 2, 3].includes(client.sequence.index)) {
+                try {
+                    sessionStorage.setItem(stopStorage, JSON.stringify({
+                        end:pageSession, version:client.version, key:client.reloadKey,
+                        index:client.sequence.index, deadline:client.sequence.deadline
+                    }));
+                    syncClient = null;
+                    return;
+                } catch (_) { /* Fall back to disarming when storage is blocked. */ }
+            }
+            ChangeSync(false, true);
         });
 
         function PressTransition(button, automatic = false) {

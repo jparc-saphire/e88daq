@@ -376,7 +376,14 @@ E88 keeps its own run numbering. Manual setup and transitions on the
 controlling page leave the checkbox on. A manual STOP there waits for the next
 E16 run. Uncheck before taking independent manual control from another page.
 Closing an observer has no effect. Closing or reloading the controlling page
-normally requests disarming without sending STOP. After automatic END the
+normally requests disarming without sending STOP. During automatic recovery,
+after STOP is sent and before END authorization, a reload of the same tab can
+resume the remaining steps. The tab exchanges a single-use key from session
+storage for control. The previous owner loses control, and the original
+three-minute deadline still applies. Keep the tab open. Closing it during
+this interval can leave recovery waiting until timeout. To cancel, explicitly
+switch Auto sync off. If tab storage is blocked, leaving requests disarming.
+After automatic END the
 session server owns recovery until the next session starts. Use the session
 page to cancel remaining steps during this interval. If the page disappears without
 delivering that request, the other pages show a warning after five seconds

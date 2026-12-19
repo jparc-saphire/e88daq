@@ -676,7 +676,7 @@ class Sessions:
                     plan.handoff = True
                 phase = self.step_recovery(plan)
                 return {'recovery': phase, 'source': plan.source, 'run': plan.run,
-                        'end_authorized': plan.handoff}
+                        'end_authorized': plan.handoff, 'reload_key': plan.reload_key}
             except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
                 self.fail_recovery('Auto reconfig failed: ' + str(exc))
                 return {'disarmed': True, 'mode': self.sync.status(), 'error': str(exc)}
@@ -689,6 +689,26 @@ class Sessions:
                          last_poll_age_s=round(time.monotonic() - plan.last_poll, 2))
         with (self.base / 'sessions.jsonl').open('a') as log:
             log.write(json.dumps(event) + '\n')
+
+    def resume_stop(self, end_id, version, key, token):
+        """Exchange the previous owner's single-use key without restarting the deadline."""
+        with self.lock:
+            self.expire_recovery()
+            plan = self.recovery
+            if (not plan or plan.handoff or plan.end_id != end_id or not key
+                    or not re.fullmatch('[0-9a-f]{32}', key) or not secrets.compare_digest(key, plan.reload_key)
+                    or not re.fullmatch('[0-9a-f]{32}', token)):
+                raise ValueError('Recovery changed')
+            with self.sync.lock:
+                if version != self.sync.version or not self.sync.token or not self.sync.reconfig:
+                    raise ValueError('Controller changed')
+                self.sync.token = token
+                self.sync.version = secrets.token_hex(16)
+                self.sync.seen = time.monotonic()
+                plan.reload_key = secrets.token_hex(16)
+                mode = self.sync._status()
+            self.record_phase(plan, 'controller reloaded')
+            return {'mode': mode, 'changed': True, 'devices': plan.devices, 'reload_key': plan.reload_key}
 
     def change_sync(self, end_id, enable, version, token):
         with self.lock:
@@ -1174,6 +1194,13 @@ class Handler(BaseHTTPRequestHandler):
             action = form.get('action', ['poll'])[0]
             token = form.get('token', [''])[0]
             version = form.get('version', [''])[0]
+            if action == 'resume-stop':
+                try:
+                    result = self.sessions.resume_stop(form.get('end_id', [''])[0], version,
+                                                       form.get('reload_key', [''])[0], token)
+                except ValueError as exc:
+                    return self.send(409, json.dumps({'error': str(exc)}), 'application/json')
+                return self.send(200, json.dumps(result), 'application/json')
             if action in ('on', 'off'):
                 try:
                     result = self.sessions.change_sync(form.get('end_id', [''])[0], action == 'on',

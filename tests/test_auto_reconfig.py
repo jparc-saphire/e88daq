@@ -137,6 +137,44 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(self.advance(True)['disarmed'])
         self.sessions.run_job.assert_not_called()
 
+    def test_reload_rotates_ownership_and_preserves_stop_deadline(self):
+        recovery.publish(self.root, 'seu', self.now)
+        key = self.advance()['reload_key']
+        s = self.sessions
+        deadline = s.recovery.deadline
+        token = 'b' * 32
+        for end, version, secret in [('wrong', self.version, key), (self.end, 'old', key),
+                                     (self.end, self.version, 'c' * 32)]:
+            with self.assertRaises(ValueError):
+                s.resume_stop(end, version, secret, token)
+        result = s.resume_stop(self.end, self.version, key, token)
+        version = result['mode']['version']
+        self.assertNotEqual(result['reload_key'], key)
+        self.assertNotIn(key, str(s.sync.status()))
+        self.assertEqual(result['devices'], 'counts')
+        self.assertEqual(s.recovery.deadline, deadline)
+        self.assertTrue(self.advance()['disarmed'])
+        with self.assertRaises(ValueError):
+            s.resume_stop(self.end, version, key, self.owner)
+        self.assertFalse(s.change_sync(self.end, False, self.version, '')['changed'])
+        sample = s.advance_recovery(token, version, '', False, self.sample, '', '1')
+        self.assertEqual(sample['recovery'], 'stop')
+        self.assertTrue(s.change_sync(self.end, False, version, '')['changed'])
+        with self.assertRaises(ValueError):
+            s.resume_stop(self.end, version, result['reload_key'], self.owner)
+
+    def test_reload_cannot_extend_timeout_or_resume_after_end_authorization(self):
+        recovery.publish(self.root, 'seu', self.now)
+        key = self.advance()['reload_key']
+        self.assertTrue(self.advance(True)['end_authorized'])
+        with self.assertRaises(ValueError):
+            self.sessions.resume_stop(self.end, self.version, key, 'b' * 32)
+        self.sessions.recovery.deadline = 0
+        with self.assertRaises(ValueError):
+            self.sessions.resume_stop(self.end, self.version, key, 'b' * 32)
+        self.assertIsNone(self.sessions.recovery)
+        self.assertFalse(self.sessions.sync.status()['enabled'])
+
     def test_cancel_before_launch_allows_next_fresh_alarm(self):
         recovery.publish(self.root, 'seu', self.now)
         self.advance()
@@ -419,6 +457,71 @@ class RecoveryTests(unittest.TestCase):
         self.assertIsNone(watch.observe(45, 'b', 103, 6))
         self.assertEqual(watch.observe(55, 'b', 104, 6), 35)
         self.assertIsNone(watch.observe(80, 'b', 105, 6))
+
+    @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
+    def test_browser_reload_during_stop(self):
+        page = (m.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
+        script = page[page.index('let syncClient'):page.index('        function PressTransition')]
+        subprocess.run(['gjs', '-c', """
+let stored, requests=[], commands=[], allowed=['STOP'], navigation='reload';
+const sessionStorage={getItem:()=>stored, removeItem:()=>stored=null, setItem:(k,v)=>stored=v};
+const performance={getEntriesByType:()=>[{type:navigation}]};
+const crypto={getRandomValues:x=>x}, URLSearchParams=class {constructor(x){Object.assign(this,x);}};
+const pageSession='old', forcePending=false, latestRunNumber=50;
+const mode={enabled:true,reconfig:true,version:'first'};
+const info={end_id:pageSession, recovering:'b2tt', sync:mode};
+const sample={source:'b2tt',recovery:'stop',run:50,reload_key:'once'};
+const socketClosed=false, socket={readyState:1}, WebSocket={OPEN:1};
+const lastServices=[{service:'input',instances:[{}]}];
+function SelectedTexts(){ return ['all']; }
+function UpdateTransitionButtons(){ return {allowed}; }
+function PressTransition(s){ commands.push(s.split('"')[1]); }
+function check(x){ if (!x) throw Error(JSON.stringify({commands,requests,stored})); }
+function openPage() {
+    let hide;
+    const window={addEventListener:(n,f)=>hide=f};
+    const document={getElementById:()=>({}),querySelector:s=>s};
+    async function fetch(url,{body}) {
+        requests.push(body.action);
+        check(body.reload_key==='once' && body.version==='first');
+        return {ok:true,json:async()=>({mode:{...mode,version:'second'},changed:true,
+            devices:DeviceCounts(),reload_key:'next'})};
+    }
+""" + script + """
+    summaryTime=Date.now();
+    PollSync=client=>RecoverSession(client,{...sample,reload_key:'next'});
+    return {hide, observe:()=>ObserveSync(info),
+        start:()=>{syncMode=mode;syncClient={version:'first',token:'private'};RecoverSession(syncClient,sample);},
+        advance:()=>PollSync(syncClient)};
+}
+async function test(){
+    const old=openPage();
+    old.start();
+    old.hide();
+    check(stored && !stored.includes('private') && commands.join()==='STOP' && !requests.length);
+    const copy=stored;
+    navigation='navigate';
+    openPage().observe();
+    check(!requests.length && !stored);
+    navigation='reload';
+    stored=copy;
+    const fresh=openPage();
+    fresh.observe();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    check(requests.join()==='resume-stop' && commands.join()==='STOP' && !stored);
+    allowed=['RESET TASK'];
+    lastServices[0].instances.push({});
+    fresh.advance();
+    check(commands.join()==='STOP');
+    lastServices[0].instances.pop();
+    fresh.advance();
+    fresh.advance();
+    check(commands.join()==='STOP,RESET TASK');
+}
+const loop=imports.mainloop;
+test().then(()=>loop.quit('test'),e=>{logError(e);imports.system.exit(1);});
+loop.run('test');
+"""], check=True, timeout=5)
 
     @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
     def test_browser_sequence(self):
