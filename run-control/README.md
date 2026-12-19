@@ -88,7 +88,7 @@ wrappers that take the shared board-access lock.
   **Filter only** is selected by default. Check **Save main file** beside it to select full recording
   with the normal previous filter settings. Leaving it unchecked in **Filter only** passes `--filter-only-qa`
   to daqctl. It requires an existing `--e88-param` index in the session command and starts `b2tt-sc-qa`
-  with 10 workers, prescale 100, slope 8.0003242, 500 records, a gate of [−1500, −950] ns and decision windows
+  with 10 workers, prescale 100, slope 8.0003242, 500 records with the drift fit of the filter, a gate of [−1150, −1000] ns and decision windows
   of 10 ns (SC), 16 ns (MRPC) and [−5, 20] ns (warm-up). This overrides any previous filter selection or windows.
   The controller shows the total received by the filter sinks and their activity over the last ten seconds.
   The filter can be adjusted between runs, but cannot be turned off in this mode. **Do not write data files**

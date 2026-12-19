@@ -464,7 +464,7 @@ class WebctlTests(unittest.TestCase):
             cmd = self.run_with(['--filter-only-qa', '--e88-param', index.name,
                                  '--initial-filter-settings', 'off:1', '--prescale-filter', '5',
                                  '--filter-b2tt-sc-gate=-1250,-950'])
-        for flag in ('--no-file', '--filter-without-file', '--filter-b2tt-sc-gate=-1500,-950',
+        for flag in ('--no-file', '--filter-without-file', '--filter-b2tt-sc-gate=-1150,-1000',
                      '--filter-b2tt-slope=8.0003242', '--filter-b2tt-records=500'):
             self.assertIn(flag, cmd)
         for flag, value in [('--filter-kind', 'b2tt-sc-qa'), ('--sc-filter-prescale', '100'), ('--filter-workers', '10')]:
