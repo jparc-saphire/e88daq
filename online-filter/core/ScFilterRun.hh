@@ -101,6 +101,7 @@ struct ScFilterCounts {
   // records with a prediction, predicted records with an SC pair in the gate
   std::uint64_t b2ttReadyFrames = 0, b2ttWarmupFrames = 0, b2ttPass = 0, b2ttRecords = 0, b2ttPredicted = 0, b2ttCoincidences = 0;  // e16-sc kind: time frames kept, accept edges, coincident accepts
   std::map<int, std::uint64_t> passByFirstModule;
+  std::uint64_t pairSizesRewritten = 0;  // pair kinds: delimiters whose transferred size was changed
 };
 
 class ScFilterRun {

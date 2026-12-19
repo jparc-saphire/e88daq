@@ -43,6 +43,7 @@ struct ScMrpcResult {
 struct ScMrpcPruneResult {
   std::uint64_t leadingKept = 0, leadingDropped = 0;    // SC and MRPC leading edges with and without a two-ended pair
   std::uint64_t trailingKept = 0, trailingDropped = 0;  // their trailing edges
+  std::uint64_t sizesRewritten = 0;                     // second delimiters whose transferred size was changed
 };
 
 class ScMrpcFilter {
@@ -60,8 +61,8 @@ class ScMrpcFilter {
   // that belongs to it. The words of a frame are not in time order (the leading edges of a channel come first, then its
   // trailing edges), so the edges of a channel are put in time order and a trailing edge goes with the latest leading
   // edge before it that has none yet. A trailing edge with no leading edge before it in the time frame is dropped.
-  // Words of the other channels, the delimiters and the headers (with their lengths) are kept; the sizes written by the
-  // board in the second delimiter are not changed.
+  // Words of the other channels, the delimiters and the headers are kept; the header lengths and the transferred size of
+  // the second delimiter are rewritten for the words written (CopyKeptWords).
   void Prune(const nda::format::TimeFrameView& tf, const std::uint8_t* data, std::vector<std::uint8_t>& out,
              ScMrpcPruneResult& result);
 

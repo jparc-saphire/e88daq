@@ -90,7 +90,9 @@ because of the coincidence are written **rewritten**: the SC and MRPC hits that 
   trailing edge with no leading edge before it in the time frame is removed too. Edges in a heartbeat frame without a heartbeat
   word cannot be placed in time and are kept.
 - Everything else is kept: the hits of the other detectors, the heartbeat delimiters and every header (their lengths are
-  recomputed). The board's byte counts in the second delimiter still describe the original frame.
+  recomputed). The transferred size in the second delimiter (the bytes of the data words before the delimiter pair) is reduced
+  by the bytes removed, so a reader that checks it against the words of the frame finds them consistent; the generated size is
+  not changed.
 - The prescaled time frames (the unbiased sample), and time frames that cannot be parsed, are written whole.
   The pruned time frames are a biased sample and must not be mixed with them in a rate estimate.
 - The summary adds `pruned_frames` and `pruned_leading_kept`, `pruned_leading_dropped`, `pruned_trailing_kept` and `pruned_trailing_dropped`
