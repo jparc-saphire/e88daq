@@ -121,8 +121,9 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   ```
   With `--apply`, the optional `--alarm-dir` publishes new uncorrectable alarms
   for [automatic recovery](../run-control/README.md#alarm-recovery). This can
-  trigger board reconfiguration in opted-in sessions. It also forwards automatic
-  job start and successful board completion notices from that directory.
+  trigger board reconfiguration in opted-in sessions. The DAQ status worker
+  forwards job start and completion notices to the run channel. The SEM
+  worker continues to report FPGA alarms and clears to its own channel.
   Test posts and dry runs leave the queue untouched.
 - `monitor/scaler_discord.py` (posting as "AMANEQ scaler monitor") posts jumps of the scaler rate per detector
   plane to a Discord channel. It reads only the collector's metrics and the run mark, sums the rates of the mapped

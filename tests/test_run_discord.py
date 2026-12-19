@@ -38,6 +38,24 @@ class TestDiscord(unittest.TestCase):
         self.record['record']['status'] = 'COMPLETE'
         self.entry.write_text(yaml.safe_dump(self.record))
 
+    def test_recovery_notices_share_run_webhook(self):
+        notice = self.root/'auto-1797650000000000000-42-b2tt-0-started.notice'
+        notice.touch()
+        args = self.args + ['--alarm-dir', str(self.root)]
+        with patch.object(sys, 'argv', args), patch('sys.stdout', new=io.StringIO()):
+            discord.main()
+        self.assertTrue(notice.exists())
+        with patch.object(sys, 'argv', args + ['--apply']), patch.object(discord, 'post', return_value='123') as post:
+            discord.main()
+            discord.main()
+        self.assertEqual(post.call_count, 2)
+        start, recovery = post.call_args_list
+        self.assertEqual(start.args[0], recovery.args[0])
+        self.assertIn('START', start.args[1]['embeds'][0]['title'])
+        self.assertIn('Auto reconfigure started', recovery.args[1]['content'])
+        self.assertNotIn('counting', str(recovery.args[1]))
+        self.assertFalse(notice.exists())
+
     def test_fields_and_privacy(self):
         payload = discord.message(self.record, 'START', True)
         self.assertEqual(payload['allowed_mentions'], {'parse': []})
