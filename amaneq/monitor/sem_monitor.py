@@ -1,4 +1,5 @@
-"""Read the Xilinx SEM (soft error mitigation) state of the Str-HRTDC base FPGA and its mezzanines, read only.
+"""Read the Xilinx SEM (soft error mitigation) state of AMANEQ FPGAs, read only: the Str-HRTDC base FPGAs with their
+mezzanines, and optionally the base FPGA of the B2TT receiver and of the MIKUMARI primary (clock root).
 
 The SEM core in the self-diagnosis system (SDS, module 0xC) of each FPGA scrubs the configuration memory and counts
 the single-event upsets it corrected. This module reads, per FPGA:
@@ -11,6 +12,12 @@ Register addresses (AMANEQ common-src be7935e0, main/ and mzn-impl/ defSelfDiagn
     BCT version 0xE0100000 (4 bytes), SDS status 0xC0000000, SEM correction count 0xC1000000 (2 bytes)
   mezzanine, through the bus bridge of the base FPGA (byte i at address + i):
     BCT version 0xE010 (4 bytes), SDS status 0xC000, SEM correction count 0xC0A0 (2 bytes)
+
+Base-only boards (`sem.base_only`, roles `receiver` and `root`): the same SDS registers (common-src 784244d,
+main/defSelfDiagnosisSystem.vhd) are read directly. The identity is checked first with a fixed register per role:
+  receiver: build-flavor word 0x31600000 (4 bytes; the BCT version of the receiver image is shared with other images)
+  root:     BCT version 0xE0100000 (4 bytes)
+Nothing else can be sent to these boards: no write, no bus-bridge transaction, no scaler read.
 
 Safety rules of this reader (a mezzanine that does not answer a bus-bridge request stops the RBCP of the whole board
 until a power cycle, and the bridge serves one client at a time):
@@ -75,6 +82,12 @@ def _base_bytes(address, n):
 ALLOWED_READS = (_base_bytes(BASE_VERSION, 4) | {BASE_STATUS} | _base_bytes(BASE_SEM_COUNT, 2)
                  | {base + RXD for base in BRIDGE.values()})
 ALLOWED_WRITES = {base + TXD + (i << 16) for base in BRIDGE.values() for i in range(4)} | {base + EXEC for base in BRIDGE.values()}
+# Roles of the base-only boards: fixed identity register, read set, and the name shown in messages.
+RECEIVER_IDENTITY = 0x31600000
+ROLES = {'receiver': {'identity': RECEIVER_IDENTITY, 'name': 'B2TT Receiver'},
+         'root': {'identity': BASE_VERSION, 'name': 'MIKUMARI Primary'}}
+ROLE_READS = {role: frozenset(_base_bytes(info['identity'], 4) | {BASE_STATUS} | _base_bytes(BASE_SEM_COUNT, 2))
+              for role, info in ROLES.items()}
 ALLOWED_MZN_READS = {MZN_VERSION + i for i in range(4)} | {MZN_STATUS} | {MZN_SEM_COUNT + i for i in range(2)}
 
 
@@ -91,8 +104,10 @@ class BoardStopped(Exception):
 class StrictRbcp:
     """One board, one connected UDP socket, one byte per transaction, no retransmission."""
 
-    def __init__(self, ip, port=RBCP_PORT, timeout=1.0):
+    def __init__(self, ip, port=RBCP_PORT, timeout=1.0, reads=None, writes=None):
         self.ip, self.port, self.timeout = ip, port, timeout
+        self.reads = ALLOWED_READS if reads is None else frozenset(reads)
+        self.writes = ALLOWED_WRITES if writes is None else frozenset(writes)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(timeout)
         self.sock.connect((ip, port))
@@ -104,12 +119,12 @@ class StrictRbcp:
         self.sock.close()
 
     def read(self, address):
-        if address not in ALLOWED_READS:
+        if address not in self.reads:
             raise Refused(f'read 0x{address:08x}')
         return self._transact(CMD_READ, address, b'')
 
     def write(self, address, byte):
-        if address not in ALLOWED_WRITES:
+        if address not in self.writes:
             raise Refused(f'write 0x{address:08x}')
         if address in {base + EXEC for base in BRIDGE.values()} and byte != 0:
             raise Refused('bridge execute takes 0')
@@ -212,10 +227,49 @@ class FpgaState:
         self.last_success = None
 
 
+def base_only_targets(cfg, taken):
+    """{board: (endpoint, role, expected identity)} of `sem.base_only`, checked against the manifest before any access.
+
+    Each entry names a board of the manifest's operational_control with the same role, and gives the expected identity
+    word, which must equal the identity the manifest records for that board (the value daqctl checks). The receiver's
+    endpoint is its data source; the root's is timing_root. No other key (no mezzanine slot) is accepted.
+    """
+    wanted = cfg['sem'].get('base_only') or {}
+    if not isinstance(wanted, dict):
+        raise ValueError('sem: base_only must map board names to {role, expected_identity}')
+    if not wanted:
+        return {}
+    import yaml
+    manifest = yaml.safe_load(pathlib.Path(cfg['manifest']).read_text()) or {}
+    control = (manifest.get('operational_control') or {}).get('boards') or {}
+    sources = manifest.get('data_sources') or {}
+    found = {}
+    for name, entry in wanted.items():
+        if name in taken:
+            raise ValueError(f'sem: {name} is listed twice')
+        if not isinstance(entry, dict) or set(entry) != {'role', 'expected_identity'}:
+            raise ValueError(f'sem: base_only {name} takes exactly role and expected_identity (base FPGA only)')
+        role = entry['role']
+        if role not in ROLES:
+            raise ValueError(f'sem: unknown role {role!r} of {name} (known: {", ".join(sorted(ROLES))})')
+        board = control.get(name)
+        if not isinstance(board, dict) or board.get('role') != role:
+            raise ValueError(f'sem: {name} is not a {role} board of the manifest')
+        identity = parse_version(entry['expected_identity'])
+        if board.get('identity_address') != ROLES[role]['identity'] or board.get('identity_value') != identity:
+            raise ValueError(f'sem: the identity of {name} differs from the manifest')
+        endpoint = (manifest.get('timing_root') or {}).get('endpoint') if role == 'root' else (sources.get(name) or {}).get('endpoint')
+        if not endpoint:
+            raise ValueError(f'sem: no endpoint for {name} in the manifest')
+        found[name] = (endpoint, role, identity)
+    return found
+
+
 class SemMonitor:
     """SEM state of explicit boards and slots. read_all() is called while the board-access lock is held."""
 
-    def __init__(self, cfg, boards, log=sys.stderr):
+    def __init__(self, cfg, boards, log=sys.stderr, ports=None):
+        """`ports` ({board: port}) only replaces the RBCP port per board in tests."""
         options = cfg['sem']
         self.archive_dir = pathlib.Path(cfg['archive_dir'])
         self.stop_dir = self.archive_dir / 'sem-stopped'
@@ -237,6 +291,16 @@ class SemMonitor:
             if len(set(slots)) != len(slots) or set(slots) - set(boards[name][1]):
                 raise ValueError(f'sem: slots of {name} must be unique and configured for the scaler as well')
             self.targets[name] = (boards[name][0], slots)
+        self.roles = {name: 'hrtdc' for name in self.targets}
+        self.identities = {}
+        for name, (ip, role, identity) in base_only_targets(cfg, set(self.targets)).items():
+            self.targets[name] = (ip, [])
+            self.roles[name] = role
+            self.identities[name] = identity
+        self.ports = dict(ports or {})
+        endpoints = [(ip, self.ports.get(name, self.port)) for name, (ip, _) in self.targets.items()]
+        if len(set(endpoints)) != len(endpoints):
+            raise ValueError('sem: two boards share an endpoint')
         self.log = log
         self.lock = threading.Lock()
         self.state = {(b, f): FpgaState() for b, (_, slots) in self.targets.items() for f in ['base'] + slots}
@@ -276,10 +340,20 @@ class SemMonitor:
             return {f: {'ok': False, 'error': 'board_stopped'} for f in fpgas}
         rbcp = None
         rows = {}
+        role = self.roles[name]
+        port = self.ports.get(name, self.port)
         try:
-            rbcp = StrictRbcp(ip, self.port, self.timeout)
+            if role == 'hrtdc':
+                rbcp = StrictRbcp(ip, port, self.timeout)
+            else:   # base-only board: its identity and SDS registers, nothing written
+                rbcp = StrictRbcp(ip, port, self.timeout, reads=ROLE_READS[role], writes=())
             board = Board(rbcp)
             t0 = time.monotonic()
+            if name not in self.identified and role != 'hrtdc':
+                found = board.base(ROLES[role]['identity'], 4)
+                if found != self.identities[name]:
+                    raise BoardStopped(ip, 'IDENTITY_MISMATCH', f'{role} 0x{found:08x}')
+                self.identified.add(name)
             if name not in self.identified:
                 found = board.base(BASE_VERSION, 4)
                 if found not in self.base_versions:
@@ -318,7 +392,9 @@ class SemMonitor:
         self._update(readings)
         with self.lock:
             stopped = dict(self.stopped)
-        return {'unix': time.time(), 'seconds': round(time.monotonic() - start, 4), 'boards': readings,
+        now = time.time()
+        return {'unix': now, 'time': datetime.datetime.fromtimestamp(now).astimezone().isoformat(timespec='seconds'),
+                'seconds': round(time.monotonic() - start, 4), 'roles': dict(self.roles), 'boards': readings,
                 'stopped': stopped}
 
     def _update(self, readings):
@@ -329,7 +405,9 @@ class SemMonitor:
                     state.ok, state.error = row['ok'], row.get('error')
                     if not row['ok']:
                         continue
-                    state.last_success = time.time()
+                    now = time.time()   # observation time; a change happened between the previous sample and now
+                    row['interval_seconds'] = None if state.last_success is None else round(now - state.last_success, 1)
+                    state.last_success = now
                     for alarm in ('watchdog', 'uncorrectable'):
                         before = None if state.status is None else (state.status >> (WATCHDOG_BIT if alarm == 'watchdog' else URE_BIT)) & 1
                         if row[alarm] and before != 1:
@@ -360,8 +438,12 @@ class SemMonitor:
 
     def metrics(self, metric):
         prefix = 'e88_amaneq_sem_'
-        out = [prefix + 'enabled 1']
+        out = [prefix + 'enabled 1', prefix + f'targets {len(self.state)}']
         with self.lock:
+            for board, fpga in sorted(self.state):
+                role = self.roles[board]
+                out.append(metric(prefix + 'target_info', 1, board=board, fpga=fpga, role=role,
+                                  kind=ROLES[role]['name'] if role in ROLES else 'Str-HRTDC'))
             for name in sorted(self.targets):
                 out.append(metric(prefix + 'board_stopped', int(name in self.stopped), board=name))
             for (board, fpga), state in sorted(self.state.items()):

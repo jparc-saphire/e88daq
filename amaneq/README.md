@@ -88,10 +88,22 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   `..._correction_count` (the register: corrections since the FPGA was last configured or reset),
   `..._count_clears_total` (times the register fell back to a lower value, i.e. the FPGA was reconfigured or reset;
   a fall from 2^15 or more is taken as a wrap past 2^16 instead), `..._alarm{alarm=watchdog|uncorrectable}`,
-  `..._read_ok`, `..._sample_age_seconds` and
-  `..._board_stopped{board}`; raw readings go to daily `amaneq-sem-*.jsonl` files. A raised alarm is also printed
+  `..._read_ok`, `..._sample_age_seconds`,
+  `..._board_stopped{board}`, `..._targets` (the number of FPGAs configured) and
+  `..._target_info{board,fpga,role,kind}` (role `hrtdc`, `receiver` or `root`); raw readings go to daily
+  `amaneq-sem-*.jsonl` files, with the local time and its offset, the role of each board and, per FPGA, the seconds
+  since its previous good sample (a change of the count happened within that interval, not at the reading). A raised alarm is also printed
   on standard error. Nothing is done to the board: an uncorrectable error needs a reconfiguration (`../run-control/daqctl.py reconfig`), which is an
   operator decision.
+- `sem.base_only` adds the base FPGA of boards without mezzanines: the B2TT receiver (role `receiver`) and the
+  MIKUMARI primary (role `root`). Each entry names a board of the manifest's `operational_control` with that role
+  and gives `expected_identity`, which must equal the manifest's `identity_value` for it. The identity register is
+  fixed by the role: the receiver's build-flavor word `0x31600000` (its BCT version is shared with other images) and
+  the root's BCT version `0xE0100000`. The receiver is reached at its data-source endpoint and the root at
+  `timing_root`. Only these identity registers and the SDS registers (status `0xC0000000`, count `0xC1000000` and
+  `0xC1010000`) can be read; no write, bus-bridge transaction or scaler read can be sent to these boards. A stop of
+  one of them also stops board health for it, and the other boards go on. The SEM metrics carry `board=receiver`
+  or `board=root` with `fpga=base`.
 - `monitor/sem_discord.py` (posting as "AMANEQ SEU monitor") posts the SEM uncorrectable alarm to a Discord channel. It reads only the collector's
   metrics and the DAQ run mark `<data dir>/.daq-active`, and never accesses a board. While an FPGA reports the
   alarm it posts a message, repeated every minute while a run is being taken and every five minutes otherwise

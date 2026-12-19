@@ -51,3 +51,10 @@ listen: 127.0.0.1:PORT             # Prometheus metrics at /metrics
 #   expected_mezzanine_version: [0x00000000]   # one value or a list (e.g. both installed firmware variants)
 #   every_cycles: 15            # SEM read every 15 scaler cycles
 #   rbcp_timeout_seconds: 1.0   # per transaction, no retransmission
+#   # Optional boards without mezzanines whose base FPGA SEM is read too (roles receiver and root). Each name is a
+#   # board of the manifest's operational_control with the same role; expected_identity must equal its identity_value.
+#   # The identity register is fixed by the role (receiver: build-flavor word 0x31600000, root: BCT version).
+#   # Only identity and SDS registers are read; nothing is written, no bus bridge or scaler access.
+#   base_only:
+#     receiver: {role: receiver, expected_identity: 0x00000000}
+#     root: {role: root, expected_identity: 0x00000000}

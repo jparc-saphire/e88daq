@@ -78,6 +78,7 @@ class FakeBusBridgeBoard:
         self.sem_count = 0
         self.silent = set()
         self.buserr = set()
+        self.identity = None   # build-flavor word at 0x31600000 (receiver image); None: no such register
         self.log = []
         self.running = True
         self.thread = threading.Thread(target=self._serve, daemon=True)
@@ -121,6 +122,8 @@ class FakeBusBridgeBoard:
             self.sock.sendto(struct.pack('>BBBBI', ver, flags, pid, length, addr) + data, peer)
 
     def _base(self, module, local):
+        if module == 0x3 and 0x160 <= local <= 0x163 and self.identity is not None:
+            return (self.identity >> (8 * (local - 0x160))) & 0xff
         if module == 0xE and 0x010 <= local <= 0x013:
             return (self.version >> (8 * (local - 0x010))) & 0xff
         if module == 0xC and local == 0x000:
@@ -133,3 +136,13 @@ class FakeBusBridgeBoard:
         self.running = False
         self.thread.join()
         self.sock.close()
+
+
+class FakeBaseOnlyBoard(FakeBusBridgeBoard):
+    """A board without mezzanines or bus bridge (B2TT receiver or MIKUMARI primary): the base FPGA registers only.
+    `identity` is the receiver's build-flavor word (0x31600000); `version` the BCT version (0xE0100000)."""
+
+    def __init__(self, identity=None, version=0xf1000209, host='127.0.0.1', port=0):
+        super().__init__(host, port)
+        self.mezzanines, self.txd, self.rxd = {}, {}, {}
+        self.identity, self.version = identity, version

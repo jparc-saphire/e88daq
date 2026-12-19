@@ -25,8 +25,9 @@ No mezzanine settings or counters are written or reset. The reader uses base bus
 the mezzanines. Board access is serialized with other tools through an exclusive lock on a file
 (`lock`): when the lock is held, the reading is skipped.
 
-With the optional `sem` settings, the SEM state of the base FPGAs and the mezzanines is read inside the same lock
-every `every_cycles` cycles (sem_monitor.py, read only, no retransmission). A board at which the SEM reader stopped is
+With the optional `sem` settings, the SEM state of the base FPGAs and the mezzanines (and, with `sem.base_only`, of
+the base FPGA of the B2TT receiver and the MIKUMARI primary) is read inside the same lock every `every_cycles` cycles
+(sem_monitor.py, read only, no retransmission). A board at which the SEM reader stopped is
 not accessed by any reader of the collector until its stop file is removed and the collector restarted.
 """
 import argparse
