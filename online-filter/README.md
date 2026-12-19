@@ -217,6 +217,15 @@ build/online-filter/bin/e88-b2tt-timing qa.dat.marks.tsv.timing.bin > triggers.t
   `b2tt_trigger_records` in the summary to detect missing whole entries. For matching, require valid timestamps and IDs.
   Merge workers in TF order accounting for wrap. Preserve the record frame number separately from the enclosing TF id.
   Check for a summary error, failed sends and missing upstream frames before interpreting the result.
+- `e88-b2tt-gate-scan` places the gate from an output of this mode. It replays the calibration from the timing file (the
+  records of every input time frame of the worker, so the bases are those of the worker online, with the calibration options
+  given), reads only the whole-frame samples from the data file (their offsets follow from the output sizes in the timing file)
+  and writes, per predicted record, t(T1) − base of the nearest T1 edge and every t(SC pair) − base in the scan range:
+
+```bash
+build/online-filter/bin/e88-b2tt-gate-scan --param <e88param>/2026nov/index.txt --run 123 --drift-blocks 8 \
+    run000123_b2tt-sc-qa-w1.dat run000123_b2tt-sc-qa-w1.marks.tsv.timing.bin scan-w1
+```
 
 ## B2TT with time windows (`b2tt-sc-win`)
 
