@@ -66,6 +66,10 @@ class ScMrpcFilter {
   void Prune(const nda::format::TimeFrameView& tf, const std::uint8_t* data, std::vector<std::uint8_t>& out,
              ScMrpcPruneResult& result);
 
+  // The SC pair time of each coincidence of the last judged time frame (the earliest SC pair in the window of the MRPC
+  // pair), relative to the heartbeat frame of the time frame [ns], in increasing order.
+  const std::vector<double>& CoincidenceTimes() const { return fCoincidences; }
+
   std::size_t ChannelsUsed() const { return fChannels.size(); }
   std::size_t ScCounters() const { return fScCounters; }
   std::size_t MrpcCounters() const { return fMrpcCounters; }
@@ -82,6 +86,7 @@ class ScMrpcFilter {
   std::size_t fScCounters = 0, fMrpcCounters = 0;
   std::vector<std::vector<double>> fTimes[2];         // per side, per counter: leading-edge times [ns]
   std::vector<int> fTouched;
+  std::vector<double> fCoincidences;
   struct Hit {
     double time = 0;
     std::size_t word = 0;  // index in the flat list of words of the time frame

@@ -2,6 +2,7 @@
 
 #include <sys/stat.h>
 
+#include <cmath>
 #include <cstdio>
 #include <iomanip>
 #include <algorithm>
@@ -11,6 +12,24 @@
 #include "format/NestdaqHeaders.hh"
 
 namespace e88filter {
+
+namespace {
+
+// b2tt-sc-win: first window around the base of a predicted record [ns]: the SC pair of the gate and the E88 trigger, which
+// comes 86 to 712 ns before the base (1 and 99%) when E16 triggers on it.
+constexpr double kWinB2ttLoNs = -2000;
+constexpr double kWinB2ttHiNs = 500;
+// At most this many residuals t(T1) - base are kept for the summary.
+constexpr std::size_t kMaxResiduals = std::size_t{1} << 21;
+
+// Quantile q of the sorted values.
+double Quantile(const std::vector<float>& v, double q) {
+  if (v.empty()) return 0;
+  const auto i = static_cast<std::size_t>(std::min<double>(v.size() - 1, std::floor(q * (v.size() - 1) + 0.5)));
+  return v[i];
+}
+
+}  // namespace
 
 std::string JsonString(const std::string& s) {
   std::string o = "\"";
@@ -33,7 +52,8 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
   fWriteFailed = false;
   fLastError.clear();
   fTiming.reset();
-  const bool qa = options.kind == FilterKind::kB2ttScQa;
+  const bool qa = IsB2ttQa(options.kind);
+  const bool win = options.kind == FilterKind::kB2ttScWin;
   if (qa) {
     // Keep the QA defaults separate from the legacy settings and from other runs.
     if (fOptions.windowNs <= 0) fOptions.windowNs = 10;
@@ -50,6 +70,33 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
     }
     if (fOptions.b2ttRecords <= 0) fOptions.b2ttRecords = 500;
   }
+  if (win) {
+    // First values of the windows; the final ones are for the analysis to decide.
+    if (!fOptions.haveWinB2tt) {
+      fOptions.haveWinB2tt = true;
+      fOptions.winB2ttLoNs = kWinB2ttLoNs;
+      fOptions.winB2ttHiNs = kWinB2ttHiNs;
+    }
+    if (!fOptions.haveWinRecord) {
+      fOptions.haveWinRecord = true;
+      fOptions.winRecordLoNs = -11000;
+      fOptions.winRecordHiNs = 500;
+    }
+    if (!fOptions.haveWinScMrpc) {
+      fOptions.haveWinScMrpc = true;
+      fOptions.winScMrpcLoNs = -1000;
+      fOptions.winScMrpcHiNs = 1000;
+    }
+    if (fOptions.winTrailingNs < 0) fOptions.winTrailingNs = 500;
+    for (const auto& w : {std::make_pair(fOptions.winB2ttLoNs, fOptions.winB2ttHiNs),
+                          std::make_pair(fOptions.winRecordLoNs, fOptions.winRecordHiNs),
+                          std::make_pair(fOptions.winScMrpcLoNs, fOptions.winScMrpcHiNs)}) {
+      if (w.first > w.second) {
+        error = "a window of b2tt-sc-win has its low edge above its high edge";
+        return false;
+      }
+    }
+  }
   fRun = run;
   fCounts = ScFilterCounts{};
   fMarksPath = marksPath;
@@ -65,6 +112,18 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
   if (options.kind == FilterKind::kTrigger && !BeginTrigger(options, run, error)) return false;
   if (options.kind == FilterKind::kE16Sc && !BeginE16Sc(options, run, error)) return false;
   if (IsB2tt(options.kind) && !BeginB2ttSc(fOptions, run, error)) return false;
+  fT1Plane = fMrClockPlane = -1;
+  if (win) {
+    fT1Plane = fParams.detectors.Find("TRIG", 0, 0);
+    fMrClockPlane = fParams.detectors.Find("TRIG", 0, 2);
+    fWindowConfig = WindowPruneConfig{};
+    fWindowConfig.tdcLsbNs = fScMrpcConfig.tdcLsbNs;
+    fWindowConfig.b2ttDataType = fScMrpcConfig.b2ttDataType;
+    fWindowConfig.trailingNs = fOptions.winTrailingNs;
+    for (int p : {fT1Plane, fMrClockPlane})
+      if (p >= 0) fWindowConfig.wholePlanes.push_back(p);
+    if (!fWindow.Configure(fParams.detectors, fParams.channels, fWindowConfig, error)) return false;
+  }
   struct stat st;
   if (::stat(marksPath.c_str(), &st) == 0) {
     error = marksPath + " exists; outputs are never overwritten";
@@ -91,7 +150,8 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
     error = "cannot create " + marksPath;
     return false;
   }
-  fMarks << "# input_index\ttime_frame_id\toutput_index\treasons\tsc_counters\tfirst_module\tfirst_segment\ttrigger_edges\tmrpc_pairs\tsc_mrpc_coincidences\te16_accepts\te16_sc_coincidences\tb2tt_ready\tb2tt_records\tb2tt_coincidences\n";
+  fMarks << "# input_index\ttime_frame_id\toutput_index\treasons\tsc_counters\tfirst_module\tfirst_segment\ttrigger_edges\tmrpc_pairs\tsc_mrpc_coincidences\te16_accepts\te16_sc_coincidences\tb2tt_ready\tb2tt_records\tb2tt_coincidences"
+         << (win ? "\twindows\twords_in\twords_kept" : "") << "\n";
   return true;
 }
 
@@ -222,6 +282,59 @@ void ScFilterRun::PruneScMrpc(const std::uint8_t* data) {
   fCounts.pairSizesRewritten += pr.sizesRewritten;
 }
 
+// The copy of the parsed time frame (fView) with the edges in the windows of its records and of its SC-MRPC coincidences.
+void ScFilterRun::PruneWindows(const std::uint8_t* data, bool b2ttPass, bool scMrpcPass) {
+  fWindows.clear();
+  if (b2ttPass || scMrpcPass) {
+    for (const auto& r : fB2tt.RecordTimes()) {
+      if (r.predicted)
+        fWindows.emplace_back(r.baseNs + fOptions.winB2ttLoNs, r.baseNs + fOptions.winB2ttHiNs);
+      else
+        fWindows.emplace_back(r.recordNs + fOptions.winRecordLoNs, r.recordNs + fOptions.winRecordHiNs);
+    }
+  }
+  if (scMrpcPass)
+    for (double t : fScMrpc.CoincidenceTimes()) fWindows.emplace_back(t + fOptions.winScMrpcLoNs, t + fOptions.winScMrpcHiNs);
+  fWindow.Prune(fView, data, fWindows, fPruned, fLastWindow);
+  fUsePruned = true;
+  auto& s = fCounts.windowed;
+  ++fCounts.windowedFrames;
+  s.windows += fLastWindow.windows;
+  s.wordsIn += fLastWindow.wordsIn;
+  s.wordsOut += fLastWindow.wordsOut;
+  s.leadingKept += fLastWindow.leadingKept;
+  s.leadingDropped += fLastWindow.leadingDropped;
+  s.trailingKept += fLastWindow.trailingKept;
+  s.trailingDropped += fLastWindow.trailingDropped;
+  s.wholeEdges += fLastWindow.wholeEdges;
+  s.sizesRewritten += fLastWindow.sizesRewritten;
+}
+
+// t(T1) - base of the predicted records of the parsed time frame, for the nearest T1 within winT1SearchNs.
+void ScFilterRun::AddT1Residuals() {
+  if (fT1Plane < 0) return;
+  bool any = false;
+  for (const auto& r : fB2tt.RecordTimes()) any = any || r.predicted;
+  if (!any) return;
+  fWindow.LeadingTimes(fView, fT1Plane, fT1Times);
+  if (fT1Times.empty()) return;
+  for (const auto& r : fB2tt.RecordTimes()) {
+    if (!r.predicted) continue;
+    const auto it = std::lower_bound(fT1Times.begin(), fT1Times.end(), r.baseNs);
+    double best = 0;
+    bool found = false;
+    for (auto j : {it, it == fT1Times.begin() ? it : it - 1}) {
+      if (j == fT1Times.end()) continue;
+      const double d = *j - r.baseNs;
+      if (std::fabs(d) <= fOptions.winT1SearchNs && (!found || std::fabs(d) < std::fabs(best))) {
+        best = d;
+        found = true;
+      }
+    }
+    if (found && fCounts.t1Residuals.size() < kMaxResiduals) fCounts.t1Residuals.push_back(static_cast<float>(best));
+  }
+}
+
 // One entry per input, including rejected frames. Each v2 trigger occupies five words.
 void ScFilterRun::WriteTiming(std::uint32_t tfId, std::size_t size, std::size_t output, unsigned flags) {
   const auto records = fTriggerWords.size() / 5;
@@ -246,7 +359,9 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   B2ttScResult b;
   std::uint32_t tfId = 0;
   if (size >= sizeof(::TimeFrame::Header)) tfId = reinterpret_cast<const ::TimeFrame::Header*>(data)->timeFrameId;
-  const bool qa = fOptions.kind == FilterKind::kB2ttScQa;
+  const bool qa = IsB2ttQa(fOptions.kind);
+  const bool win = fOptions.kind == FilterKind::kB2ttScWin;
+  fLastWindow = WindowPruneResult{};
   const bool sample = qa ? fPrescale.SelectFrame(fRun, tfId) : fPrescale.Select(index);
   if (qa) fTriggerWords.clear();  // malformed frames must not reuse the preceding records
   if (fOptions.kind == FilterKind::kPrescale) {
@@ -282,13 +397,14 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
         if (b.pass) {
           ++fCounts.b2ttPass;
           reasons = "b2tt-sc";
-          if (!qa || !sample) PruneScMrpc(data);
+          if (!win && (!qa || !sample)) PruneScMrpc(data);
         }
       } else {
         ++fCounts.b2ttWarmupFrames;
-        JudgeScMrpc(data, m, reasons, qa && sample);
+        JudgeScMrpc(data, m, reasons, win || (qa && sample));
         r.counters = m.scPairs;
       }
+      if (win) AddT1Residuals();
     }
   } else if (fOptions.kind == FilterKind::kE16Sc) {
     if (!nda::format::ParseTimeFrame(data, size, fView, fLastError)) {
@@ -335,6 +451,8 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
     if (reasons.empty()) ++fCounts.prescaleOnly;
     reasons += reasons.empty() ? "prescale" : ",prescale";
   }
+  const bool parsed = IsB2tt(fOptions.kind) && reasons.rfind("malformed", 0) != 0;
+  if (win && parsed && !reasons.empty() && !sample) PruneWindows(data, b.readyAtStart && b.pass, m.pass);
   if (qa && !fWriteFailed) {
     const auto output = reasons.empty() ? 0 : (fUsePruned ? fPruned.size() : size);
     const unsigned flags = sample | (b.readyAtStart << 1) | (b.pass << 2) | (m.pass << 3) |
@@ -343,7 +461,15 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   }
   if (reasons.empty()) return false;
   fMarks << index << '\t' << tfId << '\t' << fCounts.kept << '\t' << reasons << '\t' << r.counters << '\t' << r.module
-         << '\t' << r.segment << '\t' << t.edges << '\t' << m.mrpcPairs << '\t' << m.coincidences << '\t' << e.accepts << '\t' << e.coincidences << '\t' << (b.readyAtStart ? 1 : 0) << '\t' << b.records << '\t' << b.coincidences << '\n';
+         << '\t' << r.segment << '\t' << t.edges << '\t' << m.mrpcPairs << '\t' << m.coincidences << '\t' << e.accepts << '\t' << e.coincidences << '\t' << (b.readyAtStart ? 1 : 0) << '\t' << b.records << '\t' << b.coincidences;
+  if (win) {
+    std::uint64_t words = fLastWindow.wordsIn;
+    if (!fUsePruned && parsed)
+      for (const auto& stf : fView.subFrames)
+        for (const auto& hbf : stf.frames) words += hbf.nWords;
+    fMarks << '\t' << fLastWindow.windows << '\t' << words << '\t' << (fUsePruned ? fLastWindow.wordsOut : words);
+  }
+  fMarks << '\n';
   ++fCounts.kept;
   fCounts.bytesOut += fUsePruned ? fPruned.size() : size;
   return true;
@@ -362,10 +488,11 @@ std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::strin
        << JsonString(fParams.files[i].second) << ", \"sha256\": " << JsonString(fParams.sha256[i]) << "}";
   js << "]";
   if (fWriteFailed) js << ",\n  \"error\": \"marks or timing write failed\"";
-  if (fOptions.kind == FilterKind::kB2ttScQa)
+  if (IsB2ttQa(fOptions.kind))
     js << std::setprecision(17) << ",\n  \"timing\": " << JsonString(fMarksPath + ".timing.bin")
-       << ",\n  \"prescale_method\": \"splitmix64-run-tf-v1\",\n  \"all_pairs\": true,\n  \"sc_storage_ns\": "
-       << fScMrpcConfig.allScPairNs;
+       << ",\n  \"prescale_method\": \"splitmix64-run-tf-v1\"";
+  if (fOptions.kind == FilterKind::kB2ttScQa)
+    js << ",\n  \"all_pairs\": true,\n  \"sc_storage_ns\": " << fScMrpcConfig.allScPairNs;
   if (fOptions.kind == FilterKind::kSc)
     js << ",\n  \"window_ns\": " << fConfig.windowNs << ",\n  \"tdc_lsb_ns\": " << fConfig.tdcLsbNs
      << ",\n  \"b2tt_data_type\": " << fConfig.b2ttDataType << ",\n  \"sc_counters\": " << fFilter.Counters().size()
@@ -384,6 +511,32 @@ std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::strin
        << fScMrpcConfig.coincidenceHiNs << "],\n  \"tdc_lsb_ns\": " << fScMrpcConfig.tdcLsbNs
        << ",\n  \"b2tt_data_type\": " << fScMrpcConfig.b2ttDataType << ",\n  \"sc_counters\": " << fScMrpc.ScCounters()
        << ",\n  \"mrpc_counters\": " << fScMrpc.MrpcCounters() << ",\n  \"sc_mrpc_channels\": " << fScMrpc.ChannelsUsed();
+  if (fOptions.kind == FilterKind::kB2ttScWin) {
+    const auto& w = c.windowed;
+    auto res = c.t1Residuals;
+    std::sort(res.begin(), res.end());
+    double sum = 0, sum2 = 0;
+    for (float x : res) {
+      sum += x;
+      sum2 += static_cast<double>(x) * x;
+    }
+    const double n = static_cast<double>(res.size());
+    const double mean = res.empty() ? 0 : sum / n, rms = res.empty() ? 0 : std::sqrt(std::max(0.0, sum2 / n - mean * mean));
+    js << ",\n  \"window_b2tt_ns\": [" << fOptions.winB2ttLoNs << ", " << fOptions.winB2ttHiNs << "],\n  \"window_record_ns\": ["
+       << fOptions.winRecordLoNs << ", " << fOptions.winRecordHiNs << "],\n  \"window_sc_mrpc_ns\": [" << fOptions.winScMrpcLoNs
+       << ", " << fOptions.winScMrpcHiNs << "],\n  \"window_trailing_ns\": " << fOptions.winTrailingNs
+       << ",\n  \"window_whole_planes\": [" << (fT1Plane >= 0 ? "\"TRIG 0 0\"" : "")
+       << (fT1Plane >= 0 && fMrClockPlane >= 0 ? ", " : "") << (fMrClockPlane >= 0 ? "\"TRIG 0 2\"" : "")
+       << "],\n  \"window_whole_channels\": " << fWindow.WholeChannels() << ",\n  \"windowed_frames\": " << c.windowedFrames
+       << ",\n  \"windows\": " << w.windows << ",\n  \"windowed_words_in\": " << w.wordsIn << ",\n  \"windowed_words_out\": "
+       << w.wordsOut << ",\n  \"windowed_leading_kept\": " << w.leadingKept << ",\n  \"windowed_leading_dropped\": "
+       << w.leadingDropped << ",\n  \"windowed_trailing_kept\": " << w.trailingKept << ",\n  \"windowed_trailing_dropped\": "
+       << w.trailingDropped << ",\n  \"windowed_whole_edges\": " << w.wholeEdges << ",\n  \"delimiter_sizes_rewritten\": "
+       << w.sizesRewritten << std::setprecision(6) << ",\n  \"b2tt_t1_residual_ns\": {\"search\": " << fOptions.winT1SearchNs
+       << ", \"n\": " << res.size() << ", \"mean\": " << mean << ", \"rms\": " << rms << ", \"p01\": " << Quantile(res, 0.01)
+       << ", \"p05\": " << Quantile(res, 0.05) << ", \"p50\": " << Quantile(res, 0.5) << ", \"p95\": " << Quantile(res, 0.95)
+       << ", \"p99\": " << Quantile(res, 0.99) << "}" << std::setprecision(17);
+  }
   if (fOptions.kind == FilterKind::kScMrpcPairs || IsB2tt(fOptions.kind))
     js << ",\n  \"pruned_frames\": " << c.prunedFrames << ",\n  \"pruned_leading_kept\": " << c.pruned.leadingKept
        << ",\n  \"pruned_leading_dropped\": " << c.pruned.leadingDropped << ",\n  \"pruned_trailing_kept\": "

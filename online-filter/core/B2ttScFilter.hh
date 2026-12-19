@@ -53,6 +53,14 @@ struct B2ttScResult {
   int resets = 0;             // resets in the time frame
 };
 
+// One physics trigger record of the last judged time frame; times relative to the heartbeat frame of the time frame [ns].
+struct B2ttRecordTime {
+  double recordNs = 0;      // when the record was made (heartbeat frame and count)
+  bool predicted = false;   // the calibration was ready for it
+  double baseNs = 0;        // predicted: the base (slope x time stamp + lower edge)
+  bool coincident = false;  // predicted: an SC pair in the gate
+};
+
 class B2ttScFilter {
  public:
   bool Configure(const nda::e88::DetectorDef& def, const nda::e88::ChannelMap& map, const B2ttScConfig& config,
@@ -68,6 +76,8 @@ class B2ttScFilter {
   // predicted), both relative to the start of the time frame [ns]. For tests and scans.
   const std::vector<double>& Bases() const { return fBases; }
   const std::vector<double>& ScPairTimes() const { return fScPairs; }
+  // Every physics trigger record of the last judged time frame, in time order.
+  const std::vector<B2ttRecordTime>& RecordTimes() const { return fRecordTimes; }
 
  private:
   struct Slot {
@@ -89,6 +99,7 @@ class B2ttScFilter {
   std::vector<std::vector<double>> fTimes[2];
   std::vector<int> fTouched;
   std::vector<double> fScPairs, fBases;
+  std::vector<B2ttRecordTime> fRecordTimes;
   // Calibration state, kept across time frames.
   bool fHaveRef = false;
   std::uint32_t fLastFrame = 0;

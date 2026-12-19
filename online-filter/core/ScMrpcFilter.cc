@@ -152,6 +152,7 @@ bool ScMrpcFilter::Configure(const nda::e88::DetectorDef& def, const nda::e88::C
 
 ScMrpcResult ScMrpcFilter::Judge(const nda::format::TimeFrameView& tf) {
   ScMrpcResult result;
+  fCoincidences.clear();
   for (int c : fTouched) {
     fTimes[0][c].clear();
     fTimes[1][c].clear();
@@ -202,8 +203,12 @@ ScMrpcResult ScMrpcFilter::Judge(const nda::format::TimeFrameView& tf) {
   for (double m : mrpc) {
     // t(MRPC) - t(SC) in [lo, hi]  <=>  t(SC) in [t(MRPC) - hi, t(MRPC) - lo]
     const auto it = std::lower_bound(sc.begin(), sc.end(), m - fConfig.coincidenceHiNs);
-    if (it != sc.end() && *it <= m - fConfig.coincidenceLoNs) ++result.coincidences;
+    if (it != sc.end() && *it <= m - fConfig.coincidenceLoNs) {
+      ++result.coincidences;
+      fCoincidences.push_back(*it);
+    }
   }
+  std::sort(fCoincidences.begin(), fCoincidences.end());
   result.pass = result.coincidences > 0;
   return result;
 }
