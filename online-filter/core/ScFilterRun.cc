@@ -219,6 +219,7 @@ void ScFilterRun::PruneScMrpc(const std::uint8_t* data) {
   fCounts.pruned.leadingDropped += pr.leadingDropped;
   fCounts.pruned.trailingKept += pr.trailingKept;
   fCounts.pruned.trailingDropped += pr.trailingDropped;
+  fCounts.pairSizesRewritten += pr.sizesRewritten;
 }
 
 // One entry per input, including rejected frames. Each v2 trigger occupies five words.
@@ -386,7 +387,8 @@ std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::strin
   if (fOptions.kind == FilterKind::kScMrpcPairs || IsB2tt(fOptions.kind))
     js << ",\n  \"pruned_frames\": " << c.prunedFrames << ",\n  \"pruned_leading_kept\": " << c.pruned.leadingKept
        << ",\n  \"pruned_leading_dropped\": " << c.pruned.leadingDropped << ",\n  \"pruned_trailing_kept\": "
-       << c.pruned.trailingKept << ",\n  \"pruned_trailing_dropped\": " << c.pruned.trailingDropped;
+       << c.pruned.trailingKept << ",\n  \"pruned_trailing_dropped\": " << c.pruned.trailingDropped
+       << ",\n  \"pruned_sizes_rewritten\": " << c.pairSizesRewritten;
   if (fOptions.kind == FilterKind::kE16Sc)
     js << ",\n  \"sc_pair_window_ns\": " << fE16ScConfig.scPairNs << ",\n  \"e16_sc_window_ns\": [" << fE16ScConfig.coincidenceLoNs
        << ", " << fE16ScConfig.coincidenceHiNs << "],\n  \"tdc_lsb_ns\": " << fE16ScConfig.tdcLsbNs << ",\n  \"b2tt_data_type\": "

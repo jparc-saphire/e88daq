@@ -1,5 +1,7 @@
 #include "ScMrpcFilter.hh"
 
+#include "FrameCopy.hh"
+
 #include <algorithm>
 #include <cmath>
 
@@ -325,40 +327,10 @@ void ScMrpcFilter::Prune(const nda::format::TimeFrameView& tf, const std::uint8_
       }
     }
   }
-  // 3. Copy with the kept words; every header length counts the header itself.
-  out.clear();
-  out.reserve(tf.header->length);
-  const auto put = [&](const void* p, std::size_t n) {
-    const auto* b = static_cast<const std::uint8_t*>(p);
-    out.insert(out.end(), b, b + n);
-  };
-  put(data, tf.header->hLength);
-  base = 0;
-  // The view was parsed from `data`, so the layout is known to be consistent; walk it again for the headers.
-  std::size_t pos = tf.header->hLength;
-  while (pos < tf.header->length) {
-    const auto* stf = reinterpret_cast<const ::SubTimeFrame::Header*>(data + pos);
-    const std::size_t stfStart = out.size();
-    put(stf, stf->hLength);
-    std::size_t hpos = pos + stf->hLength;
-    const std::size_t stfEnd = pos + stf->length;
-    while (hpos < stfEnd) {
-      const auto* hbf = reinterpret_cast<const ::HeartbeatFrame::Header*>(data + hpos);
-      const std::size_t hbfStart = out.size();
-      put(hbf, hbf->hLength);
-      const std::size_t n = (hbf->length - hbf->hLength) / 8;
-      const auto* words = reinterpret_cast<const std::uint64_t*>(data + hpos + hbf->hLength);
-      for (std::size_t k = 0; k < n; ++k)
-        if (fKeep[base + k]) put(&words[k], 8);
-      reinterpret_cast<::HeartbeatFrame::Header*>(out.data() + hbfStart)->length =
-          static_cast<std::uint32_t>(out.size() - hbfStart);
-      base += n;
-      hpos += hbf->length;
-    }
-    reinterpret_cast<::SubTimeFrame::Header*>(out.data() + stfStart)->length = static_cast<std::uint32_t>(out.size() - stfStart);
-    pos = stfEnd;
-  }
-  reinterpret_cast<::TimeFrame::Header*>(out.data())->length = static_cast<std::uint32_t>(out.size());
+  // 3. Copy with the kept words; the header lengths and the transferred sizes of the delimiters follow them.
+  FrameCopyResult copied;
+  CopyKeptWords(tf, data, fKeep, out, copied);
+  result.sizesRewritten = copied.sizesRewritten;
 }
 
 }  // namespace e88filter
