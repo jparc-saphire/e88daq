@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -36,6 +37,7 @@ class RecoveryTests(unittest.TestCase):
         self.write_hooks()
         self.old = dict(out=str(self.folder.parent), running=True, no_file=True, filter_only=True)
         self.sessions.state = lambda: self.old
+        self.sessions.start_recovery_worker = Mock()
         self.sessions.run_job = Mock(return_value=Mock(pid=9))
         self.sessions.start = Mock()
         self.sample = dict(state='RUNNING', run=700)
@@ -49,6 +51,7 @@ class RecoveryTests(unittest.TestCase):
     def stop(self):
         recovery.publish(self.root, 'seu', self.now)
         self.assertEqual(self.advance()['recovery'], 'stop')
+        self.assertTrue(self.advance(True)['end_authorized'])
         self.hooks.extend([dict(event=e, status='OK') for e in ['pre-stop', 'post-stop']])
         self.write_hooks()
         self.old.update(running=False, returncode=0, report=dict(root_hbf_post=0, result='FILTER_ONLY'))
@@ -139,6 +142,134 @@ class RecoveryTests(unittest.TestCase):
         recovery.publish(self.root, 'b2tt', self.now)
         self.assertIsNone(recovery.alarm(self.root, self.old, 51, 0, self.now))
         self.assertEqual(self.advance()['source'], 'b2tt')
+
+    def test_background_job_to_session_without_browser(self):
+        s = self.sessions
+        del s.run_job, s.start, s.start_recovery_worker
+        report = dict(result='READY', boards=dict(root=dict(ready=True)), reconfig=dict(requests=[{}]))
+        s.env.update(SESSION_RECONFIG_COMMAND="mkdir {out}; echo '" + json.dumps(report) + "' > {out}/report.json",
+                     SESSION_COMMAND='sleep 1 # {no_file}')
+        with patch.object(m, 'busy_processes', return_value=[]), patch.object(m, 'listening', return_value=False):
+            self.stop()
+            # The owner has sent END. No more browser requests are made.
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                with s.lock:
+                    if not s.recovery:
+                        break
+                time.sleep(0.02)
+            self.assertIsNotNone(s.proc, s.sync.status())
+            mode = s.sync.status()
+            self.assertTrue(mode['pending'] and mode['resume'] and mode['reconfig'])
+            self.assertEqual(mode['devices'], 'counts')
+            info = json.loads(s.current.read_text())
+            self.assertEqual(info['run_number'], 51)
+            self.assertTrue(info['filter_only'])
+            self.assertEqual(len(list(self.root.glob('auto-*.notice'))), 2)
+            s.proc.wait(timeout=3)
+            while s.sync.status()['enabled'] and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertFalse(s.sync.status()['enabled'])
+
+    def test_worker_restarts_without_another_owner_poll(self):
+        self.stop()
+        plan = self.sessions.recovery
+        self.sessions.start_recovery_worker.assert_called_once_with(plan)
+        self.sessions.reconfig_state = Mock(side_effect=[
+            dict(pid=9, running=True),
+            dict(pid=9, running=False, returncode=0, report=dict(result='READY', boards=3, requests=3))])
+        with patch.object(m.time, 'sleep', side_effect=[None] * 3):
+            self.sessions.recovery_worker(plan)
+        self.sessions.run_job.assert_called_once_with('reconfig', automatic=True)
+        self.sessions.start.assert_called_once_with(51, True, proposed=51, filter_only=True,
+                                                    auto_sync=True, auto_reconfig=True, recovering=True)
+        phases = [json.loads(line)['reason'] for line in (self.root/'sessions.jsonl').read_text().splitlines()]
+        self.assertEqual(phases[-3:], ['stop', 'reconfiguring', 'restarting'])
+
+    def test_cancel_from_session_page_during_job(self):
+        self.stop()
+        plan = self.sessions.recovery
+        self.advance()
+        form = f'end_id={self.end}&version={self.version}'.encode()
+        handler = Mock(path='/cancel-recovery', sessions=self.sessions, rfile=io.BytesIO(form),
+                       headers={'Host':'test', 'Origin':'http://test', 'Content-Length':str(len(form))})
+        m.Handler.do_POST(handler)
+        self.assertEqual(handler.send.call_args.args[0], 303)
+        self.assertIsNone(self.sessions.recovery)
+        with patch.object(m.time, 'sleep', return_value=None):
+            self.sessions.recovery_worker(plan)
+        self.sessions.start.assert_not_called()
+
+    def test_timeout_during_reset(self):
+        recovery.publish(self.root, 'seu', self.now)
+        self.advance()
+        self.sessions.advance_recovery(self.owner, self.version, '', False, self.sample, 'counts', '2')
+        plan = self.sessions.recovery
+        with patch.object(m.time, 'monotonic', return_value=plan.deadline+1):
+            self.sessions.expire_recovery()
+        self.assertIn('RESET TASK completion', self.sessions.sync.status()['note'])
+        self.sessions.run_job.assert_not_called()
+
+    def test_timeout_during_board_job(self):
+        self.stop()
+        self.advance()
+        plan = self.sessions.recovery
+        with patch.object(m.time, 'monotonic', return_value=plan.deadline+1):
+            self.sessions.expire_recovery()
+        self.assertIn('AMANEQ reconfiguration process exit', self.sessions.sync.status()['note'])
+        self.sessions.start.assert_not_called()
+
+    def test_timeout_records_wait_and_poll_age(self):
+        self.stop()
+        self.old.pop('returncode')
+        plan = self.sessions.recovery
+        self.assertEqual(self.advance()['recovery'], 'closing')
+        with patch.object(m.time, 'sleep'), patch.object(m.time, 'monotonic', return_value=plan.deadline+1):
+            self.sessions.recovery_worker(plan)
+        event = json.loads((self.root/'sessions.jsonl').read_text().splitlines()[-1])
+        self.assertEqual(event['waiting'], 'session exit code')
+        self.assertGreater(event['last_poll_age_s'], 170)
+        self.assertIn('session exit code', self.sessions.sync.status()['note'])
+        self.sessions.run_job.assert_not_called()
+
+    def test_launch_requires_handoff(self):
+        recovery.publish(self.root, 'seu', self.now)
+        self.assertFalse(self.advance(True)['end_authorized'])
+        plan = self.sessions.recovery
+        self.old.update(running=False, returncode=0)
+        with patch.object(m.time, 'sleep'), patch.object(m.time, 'monotonic', return_value=plan.deadline+1):
+            self.sessions.recovery_worker(plan)
+        self.assertIn('END authorization', self.sessions.sync.status()['note'])
+        self.sessions.run_job.assert_not_called()
+
+    def test_backfill_cannot_overwrite_exit_status(self):
+        # Pause a status reader right before its write and let the watcher contend.
+        del self.sessions.state
+        for path, read in [(self.sessions.current, self.sessions.state),
+                           (self.sessions.job_files['reconfig'], self.sessions.reconfig_state)]:
+            path.write_text(json.dumps(dict(pid=99999999, ended=None, out=str(self.root))))
+            waiting = threading.Event()
+            release = threading.Event()
+            original = Path.write_text
+            def delayed(target, text):
+                if 'returncode' not in json.loads(text):
+                    waiting.set()
+                    release.wait(3)
+                return original(target, text)
+            with patch.object(Path, 'write_text', delayed):
+                reader = threading.Thread(target=read)
+                reader.start()
+                self.assertTrue(waiting.wait(2))
+                watcher = threading.Thread(target=self.sessions._watch,
+                                           args=(Mock(pid=99999999, returncode=0), io.StringIO(), path))
+                watcher.start()
+                watcher.join(0.1)
+                blocked = watcher.is_alive()
+                release.set()
+                reader.join(2)
+                watcher.join(2)
+            self.assertTrue(blocked)
+            self.assertEqual(read()['returncode'], 0)
 
     def test_complete(self):
         self.stop()
@@ -268,7 +399,9 @@ function UpdateTransitionButtons(){return {allowed};}
 function PressTransition(s){sent.push(s.split('"')[1]);}
 for (const cmd of ['STOP','STOP','RESET TASK','RESET DEVICE','END','END']) {
     allowed=[cmd];
-    RecoverSession(client,{source:'seu', recovery:'stop', run:50});
+    const authorized=!!client.endReady;
+    RecoverSession(client,{source:'seu', recovery:'stop', run:50, end_authorized:authorized});
+    if (cmd==='END' && !authorized && client.sentEnd) throw Error('premature END');
 }
 if (!client.sentEnd || endPressed || sent.join()!=='STOP,RESET TASK,RESET DEVICE,END') throw Error(sent);
 client={initializing:true, recheck:true, devices:DeviceCounts()};

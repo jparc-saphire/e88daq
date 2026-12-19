@@ -964,7 +964,10 @@
 
         function ObserveSync(info) {
             if (info && info.end_id !== pageSession && syncClient && syncClient.recovering) {
-                if (info.sync && info.sync.resume && info.controller_up) {
+                if (!info.session_running && !info.recovering) {
+                    syncClient = null;
+                    location.href = 'session/';
+                } else if (info.sync && info.sync.resume && info.controller_up) {
                     syncClient = null;
                     location.reload();
                 }
@@ -972,6 +975,8 @@
             }
             if (info && info.recovering && info.end_id === pageSession) {
                 ShowSync(info.sync);
+                if (syncClient && syncClient.sentEnd)
+                    syncNote.textContent = 'Auto reconfig / server waiting for ' + info.recovery_wait;
                 return;
             }
             if (info && (info.session_running === false || info.end_id !== pageSession || info.ending)) {
@@ -1193,6 +1198,10 @@
             }
             const cmd = steps[seq.index];
             if (!mode.allowed.includes(cmd)) return false;
+            if (cmd === 'END' && !client.endAuthorized) {
+                client.endReady = true;
+                return false;
+            }
             seq.index++;
             PressTransition(document.querySelector('button[data-command="' + cmd + '"]'), true);
             if (cmd === 'END') {
@@ -1204,6 +1213,7 @@
 
         function RecoverSession(client, sample) {
             client.recovering = true;
+            client.endAuthorized = sample.end_authorized;
             syncNote.textContent = 'Auto reconfig / ' + sample.source + ' / ' + sample.recovery;
             if (sample.recovery === 'stop' && !client.sentEnd) {
                 if (latestRunNumber !== sample.run) throw Error('Run changed during auto reconfig');
@@ -1222,7 +1232,9 @@
                 // The timestamp also appears in the HTTP access log. Keep the lease token private.
                 const response = await fetch('session/auto-sync?poll=' + start, { method: 'POST',
                     body: new URLSearchParams({ token: client.token, version: client.version, note: syncNote.textContent,
-                        ... (client.reconfig ? {action:'track', devices:DeviceCounts()} : {}), sent_end:client.sentEnd ? '1' : '0',
+                        ... (client.reconfig ? {action:'track', devices:DeviceCounts()} : {}),
+                        end_ready:client.endReady ? '1' : '0',
+                        stop_step:client.recovering && client.sequence ? String(client.sequence.index) : '',
                         run:client.reconfig && client.active && !client.pending && !client.recheck &&
                             !client.check && !client.recovering && !socketClosed && Date.now()-summaryTime <= 3000 &&
                             ['serviceSelector','instanceSelector'].every(id => SelectedTexts(id).join() === 'all') &&
@@ -1244,7 +1256,7 @@
                 }
                 if (sample.recovery) {
                     RecoverSession(client, sample);
-                    if (sample.recovery === 'restarting') return;
+                    if (client.sentEnd || sample.recovery === 'restarting') return;
                 } else if (!client.recovering) FollowE16(client, sample);
                 setTimeout(() => PollSync(client), 1000);
             } catch (error) {
@@ -1282,7 +1294,7 @@
             return ChangeSync(syncBox.checked);
         };
         window.addEventListener('pagehide', () => {
-            if (syncClient) ChangeSync(false, true);
+            if (syncClient && !syncClient.sentEnd) ChangeSync(false, true);
         });
 
         function PressTransition(button, automatic = false) {

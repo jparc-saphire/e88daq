@@ -76,7 +76,7 @@ def board_job_ready(job):
 
 
 class Recovery:
-    """Advance only on authenticated owner polls. The caller holds the session lock."""
+    """The controller authorizes END before the server takes over under the session lock."""
 
     def __init__(self, state, run, source, end_id):
         self.state = state
@@ -85,19 +85,29 @@ class Recovery:
         self.end_id = end_id
         self.deadline = time.monotonic() + 180
         self.job = None
+        self.handoff = False
+        self.last_poll = time.monotonic()
+        self.waiting = 'controller STOP, resets and END authorization'
 
-    def step(self, sessions, sent_end):
+    def timeout_message(self):
+        age = max(0, int(time.monotonic() - self.last_poll))
+        return f'Auto reconfig timed out waiting for {self.waiting} (run {self.run}, last owner poll {age}s ago)'
+
+    def step(self, sessions):
         if time.monotonic() > self.deadline:
-            raise ValueError('Auto reconfig timed out')
+            raise ValueError(self.timeout_message())
         old = sessions.state()
         if old.get('out') != self.state['out']:
             raise ValueError('Session changed')
         if self.job is None:
             if old.get('running'):
+                if self.handoff:
+                    self.waiting = 'session process exit after END authorization'
                 return 'stop'
-            if not sent_end:
+            if not self.handoff:
                 raise ValueError('Session ended independently')
             if 'returncode' not in old:
+                self.waiting = 'session exit code'
                 return 'closing'
             report = old.get('report') or {}
             expected = ('FILTER_ONLY' if old.get('filter_only') else
@@ -112,12 +122,15 @@ class Recovery:
                            (h.get('runrecord') or {}).get('error') for h in tail)):
                 raise ValueError('Check STOP and file drain')
             self.job = sessions.run_job('reconfig', automatic=True)
+            self.waiting = 'AMANEQ reconfiguration process exit'
             self.deadline = time.monotonic() + 600
             return 'reconfiguring'
         job = sessions.reconfig_state()
         if job.get('pid') != self.job.pid:
             raise ValueError('Reconfiguration job changed')
         if job.get('running') or 'returncode' not in job:
+            if not job.get('running'):
+                self.waiting = 'AMANEQ reconfiguration exit code'
             return 'reconfiguring'
         if not board_job_ready(job):
             raise ValueError('AMANEQ reconfiguration did not reach READY')
