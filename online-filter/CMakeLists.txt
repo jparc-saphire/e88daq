@@ -38,6 +38,11 @@ add_executable(e88-b2tt-timing apps/e88-b2tt-timing.cc)
 target_link_libraries(e88-b2tt-timing PRIVATE e88filter_format)
 target_compile_options(e88-b2tt-timing PRIVATE ${WARN})
 install(TARGETS e88-b2tt-timing RUNTIME DESTINATION bin)
+
+add_executable(e88-b2tt-gate-scan apps/e88-b2tt-gate-scan.cc)
+target_link_libraries(e88-b2tt-gate-scan PRIVATE e88filter_core e88filter_format)
+target_compile_options(e88-b2tt-gate-scan PRIVATE ${WARN})
+install(TARGETS e88-b2tt-gate-scan RUNTIME DESTINATION bin)
 # The plain prescale filter: the same program with --kind prescale as default.
 add_executable(e88-prescale-filter apps/e88-sc-filter.cc)
 target_compile_definitions(e88-prescale-filter PRIVATE E88_FILTER_DEFAULT_KIND="prescale" E88_FILTER_NAME="e88-prescale-filter")

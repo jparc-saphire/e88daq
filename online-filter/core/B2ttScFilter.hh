@@ -95,6 +95,12 @@ class B2ttScFilter {
   // Judge calls it; a replay of the timing file calls it directly with the records of every input time frame.
   B2ttPrediction Predict(std::uint32_t timeFrameId, const std::vector<B2ttRecordIn>& records);
 
+  // Forms the SC pairs of a time frame, as Judge does; times relative to the start of the time frame [ns], sorted.
+  const std::vector<double>& FormScPairs(const nda::format::TimeFrameView& tf) {
+    MakeScPairs(tf, tf.header->timeFrameId & nda::format::kFrameNumberMask);
+    return fScPairs;
+  }
+
   bool Ready() const { return fWindow.size() >= static_cast<std::size_t>(fConfig.records) && fHaveRef; }
   std::uint64_t Resets() const { return fResets; }
   std::uint64_t RecordsSeen() const { return fRecordsSeen; }
