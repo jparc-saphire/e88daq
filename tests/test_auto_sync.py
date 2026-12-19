@@ -291,6 +291,43 @@ loop.run('test');
 """], check=True, timeout=10)
 
     @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
+    def test_recovery_reload_after_local_owner_loss(self):
+        page = (m.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
+        script = page[page.index('let syncClient'):page.index('function ShowSync')]
+        subprocess.run(['gjs', '-c', """
+const document = {getElementById: () => ({})};
+let pageSession = 'old', reloads = 0, claims = 0;
+const location = {reload() { reloads++; }};
+function ShowSync() {}
+function ChangeSync() { claims++; }
+const forcePending = false;
+""" + script + """
+const sync = {enabled:true, pending:true, resume:true, reconfig:true};
+const next = {session_running:true, controller_up:true, end_id:'new', sync};
+for (const change of [{controller_up:false}, {end_id:null}, {ending:true},
+                      {session_running:false}, {sync:null}, ...Object.keys(sync).map(
+                          key => ({sync:{...sync, [key]:false}}))]) {
+    ObserveSync({...next, ...change});
+}
+if (reloads) throw Error('unexpected reload');
+ObserveSync(next);
+ObserveSync(next);
+if (reloads !== 1 || claims) throw Error('expected one reload, got ' + reloads);
+// Another tab retained its owner across the controller restart.
+reloadRequested = false;
+syncClient = {recovering:true};
+ObserveSync({...next, controller_up:false});
+if (reloads !== 1 || !syncClient) throw Error('lost owner before startup');
+ObserveSync(next);
+if (reloads !== 2 || syncClient || claims) throw Error('owner reload failed');
+// A fresh page binds to the new session and claims without reloading.
+reloadRequested = false;
+pageSession = next.end_id;
+ObserveSync(next);
+if (reloads !== 2 || claims !== 1) throw Error('fresh page failed to claim');
+"""], check=True, timeout=10)
+
+    @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
     def test_checked_controller_survives_stops_and_errors(self):
         page = (m.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
         script = page[page.index('let syncClient'):page.index("        ['serviceSelector', 'instanceSelector'].forEach", page.index('let syncClient'))]

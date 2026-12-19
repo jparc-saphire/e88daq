@@ -962,14 +962,24 @@
 
         let syncMode = null, syncEpoch = 0, syncChanging = false;
 
+        let reloadRequested = false;
         function ObserveSync(info) {
+            // A disconnected tab may have lost its local owner during recovery.
+            // Only the replacement page may claim the pending server mode.
+            if (info && pageSession && info.end_id && info.end_id !== pageSession &&
+                info.session_running && info.controller_up && !info.ending &&
+                info.sync && info.sync.enabled && info.sync.reconfig && info.sync.resume && info.sync.pending) {
+                if (!reloadRequested) {
+                    reloadRequested = true;
+                    syncClient = null;
+                    location.reload();
+                }
+                return;
+            }
             if (info && info.end_id !== pageSession && syncClient && syncClient.recovering) {
                 if (!info.session_running && !info.recovering) {
                     syncClient = null;
                     location.href = 'session/';
-                } else if (info.sync && info.sync.resume && info.controller_up) {
-                    syncClient = null;
-                    location.reload();
                 }
                 return;
             }
