@@ -34,8 +34,10 @@ namespace {
 void Usage() {
   std::cerr <<
       "usage: " E88_FILTER_NAME " --input RUN.dat --output OUT.dat --prescale N [options]\n"
-      "  --kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|trigger|prescale\n"
+      "  --kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|b2tt-sc-win|trigger|prescale\n"
       "                          b2tt-sc-qa: all compatible pairs, hashed whole frames (1/N), timing for every TF\n"
+      "                          b2tt-sc-win: the selection of b2tt-sc-qa; the frames kept for B2TT-SC or SC-MRPC keep only\n"
+      "                          the edges in windows around the records and the SC-MRPC coincidences (TRIG 0 0 and 0 2 whole)\n"
       "                          b2tt-sc: an SC pair in the gate around the time of an E16 physics trigger predicted from its\n"
       "                          B2TT record; until the calibration is ready, as sc-mrpc-pairs; and prescale\n"
       "                          e16-sc: an SC pair (SC-OR) whose time minus the time of an E16 trigger accept edge (TRIG\n"
@@ -49,7 +51,7 @@ void Usage() {
       "                          (default " E88_FILTER_DEFAULT_KIND ")\n"
       "  --input FILE            FileSink file to read\n"
       "  --output FILE           filtered FileSink file to write (must not exist)\n"
-      "  --prescale N            keep 1/N by position or by hash for b2tt-sc-qa (required, N >= 1)\n"
+      "  --prescale N            keep 1/N by position or by hash for b2tt-sc-qa and -win (required, N >= 1)\n"
       "  --prescale-offset K     which of the N (0 <= K < N, default 0)\n"
       "  --param INDEX           e88param index; selects the files by run number\n"
       "  --detector-def FILE     detector definition (overrides the index)\n"
@@ -59,6 +61,10 @@ void Usage() {
       "  --run N                 run number for the index (default: from the FileSink header)\n"
       "  --window NS             max |t(up) - t(down)| (default: sc_pair_window of the settings)\n"
       "  --tdc-lsb-ns X          HR-TDC LSB (default: tdc_lsb_ns of the settings)\n"
+      "  --window-b2tt LO,HI     b2tt-sc-win: window around the base of a predicted record [ns]\n"
+      "  --window-record LO,HI   b2tt-sc-win: window around a record without a prediction [ns] (default -11000,500)\n"
+      "  --window-sc-mrpc LO,HI  b2tt-sc-win: window around the SC pair of an SC-MRPC coincidence [ns] (default -1000,1000)\n"
+      "  --window-trailing NS    b2tt-sc-win: trailing edges kept up to NS after a window (default 500)\n"
       "  --mrpc-window NS        sc-mrpc: max |t(up) - t(down)| of an MRPC pair [ns] (default: mrpc_pair_window of the settings)\n"
       "  --sc-mrpc-window LO,HI  sc-mrpc: t(MRPC pair) - t(SC pair) in [LO, HI] ns (default: e88sw_mrpc of the settings)\n"
       "  --e16-sc-window LO,HI   e16-sc: t(SC pair) - t(E16 trigger accept) in [LO, HI] ns (default: e16_sc of the settings)\n"
@@ -105,7 +111,7 @@ int main(int argc, char** argv) {
     };
     if (a == "--kind") {
       if (!e88filter::ParseKind(value(), options.kind)) {
-        std::cerr << E88_FILTER_NAME ": --kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, b2tt-sc-qa, trigger or prescale\n";
+        std::cerr << E88_FILTER_NAME ": --kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, b2tt-sc-qa, b2tt-sc-win, trigger or prescale\n";
         return 2;
       }
     }
@@ -152,6 +158,16 @@ int main(int argc, char** argv) {
       options.b2ttGateHiNs = std::stod(v.substr(comma + 1));
       options.haveB2ttGate = true;
     }
+    else if (a == "--window-b2tt" || a == "--window-record" || a == "--window-sc-mrpc") {
+      const std::string v = value();
+      const auto comma = v.find(',');
+      if (comma == std::string::npos) { std::cerr << E88_FILTER_NAME ": " << a << " needs LO,HI\n"; return 2; }
+      const double lo = std::stod(v.substr(0, comma)), hi = std::stod(v.substr(comma + 1));
+      if (a == "--window-b2tt") { options.winB2ttLoNs = lo; options.winB2ttHiNs = hi; options.haveWinB2tt = true; }
+      else if (a == "--window-record") { options.winRecordLoNs = lo; options.winRecordHiNs = hi; options.haveWinRecord = true; }
+      else { options.winScMrpcLoNs = lo; options.winScMrpcHiNs = hi; options.haveWinScMrpc = true; }
+    }
+    else if (a == "--window-trailing") options.winTrailingNs = std::stod(value());
     else if (a == "--b2tt-reset-gap-s") options.b2ttResetGapS = std::stod(value());
     else if (a == "--b2tt-reset-per-spill") options.b2ttResetPerSpill = true;
     else if (a == "--b2tt-trigger-type") options.b2ttTriggerType = std::stoi(value());
@@ -172,7 +188,7 @@ int main(int argc, char** argv) {
   }
   if (marksPath.empty()) marksPath = output + ".marks.tsv";
   if (summaryPath.empty()) summaryPath = output + ".summary.json";
-  if (options.kind == e88filter::FilterKind::kB2ttScQa &&
+  if (e88filter::IsB2ttQa(options.kind) &&
       (output == marksPath + ".timing.bin" || summaryPath == marksPath + ".timing.bin")) {
     std::cerr << E88_FILTER_NAME ": timing path conflicts with another output\n";
     return 2;

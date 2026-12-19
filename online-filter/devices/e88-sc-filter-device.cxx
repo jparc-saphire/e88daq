@@ -51,6 +51,10 @@ struct OptionKey {
   static constexpr const char* B2ttResetGap = "b2tt-reset-gap-s";
   static constexpr const char* B2ttResetPerSpill = "b2tt-reset-per-spill";
   static constexpr const char* B2ttTriggerType = "b2tt-trigger-type";
+  static constexpr const char* WindowB2tt = "window-b2tt";
+  static constexpr const char* WindowRecord = "window-record";
+  static constexpr const char* WindowScMrpc = "window-sc-mrpc";
+  static constexpr const char* WindowTrailing = "window-trailing";
   static constexpr const char* Param = "e88-param";
   static constexpr const char* DetectorDef = "e88-detector-def";
   static constexpr const char* ChannelMap = "e88-channel-map";
@@ -75,7 +79,7 @@ class ScFilterDevice : public fair::mq::Device {
     if (fMarksDir.empty()) throw std::runtime_error("--marks-dir is required");
     fOptions = e88filter::ScFilterOptions{};
     if (!e88filter::ParseKind(fConfig->GetProperty<std::string>(OptionKey::Kind), fOptions.kind))
-      throw std::runtime_error("--kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, b2tt-sc-qa, trigger or prescale");
+      throw std::runtime_error("--kind must be sc, sc-mrpc, sc-mrpc-pairs, e16-sc, b2tt-sc, b2tt-sc-qa, b2tt-sc-win, trigger or prescale");
     fOptions.prescale = std::stoull(fConfig->GetProperty<std::string>(OptionKey::Prescale));
     fOptions.prescaleOffset = std::stoull(fConfig->GetProperty<std::string>(OptionKey::PrescaleOffset));
     if (fOptions.prescale == 0) throw std::runtime_error("--prescale N (N >= 1) is required: an unbiased prescale is always mixed in");
@@ -116,6 +120,21 @@ class ScFilterDevice : public fair::mq::Device {
         fOptions.b2ttGateHiNs = std::stod(v.substr(comma + 1));
         fOptions.haveB2ttGate = true;
       }
+    }
+    {
+      const auto pair = [&](const char* key, bool& have, double& lo, double& hi) {
+        const std::string v = fConfig->GetProperty<std::string>(key);
+        if (v.empty()) return;
+        const auto comma = v.find(',');
+        if (comma == std::string::npos) throw std::runtime_error(std::string("--") + key + " needs LO,HI");
+        lo = std::stod(v.substr(0, comma));
+        hi = std::stod(v.substr(comma + 1));
+        have = true;
+      };
+      pair(OptionKey::WindowB2tt, fOptions.haveWinB2tt, fOptions.winB2ttLoNs, fOptions.winB2ttHiNs);
+      pair(OptionKey::WindowRecord, fOptions.haveWinRecord, fOptions.winRecordLoNs, fOptions.winRecordHiNs);
+      pair(OptionKey::WindowScMrpc, fOptions.haveWinScMrpc, fOptions.winScMrpcLoNs, fOptions.winScMrpcHiNs);
+      fOptions.winTrailingNs = std::stod(fConfig->GetProperty<std::string>(OptionKey::WindowTrailing));
     }
     fOptions.b2ttResetGapS = std::stod(fConfig->GetProperty<std::string>(OptionKey::B2ttResetGap));
     fOptions.b2ttResetPerSpill = fConfig->GetProperty<bool>(OptionKey::B2ttResetPerSpill);
@@ -258,7 +277,7 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::OutputChannelName, bpo::value<std::string>()->default_value("out"), "Name of the output channel")
     (OptionKey::RunNumber, bpo::value<std::string>(), "Run number (given by the DAQ service plugin)")
     (OptionKey::Kind, bpo::value<std::string>()->default_value("sc"),
-     "Filter kind, including b2tt-sc-qa for all compatible pairs, whole-frame samples and timing")
+     "Filter kind, including b2tt-sc-qa for all compatible pairs, whole-frame samples and timing, and b2tt-sc-win for the edges in time windows")
     (OptionKey::MarksDir, bpo::value<std::string>()->default_value(""),
      "Directory of run<NNNNNN>_sc.marks.tsv and run<NNNNNN>_sc.summary.json (required)")
     (OptionKey::Prescale, bpo::value<std::string>()->default_value("0"),
@@ -278,6 +297,10 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::B2ttSlope, bpo::value<std::string>()->default_value("-1"), "b2tt-sc: E88 ns per E16 tick (default: b2tt_slope of the settings)")
     (OptionKey::B2ttRecords, bpo::value<std::string>()->default_value("-1"), "b2tt-sc: records of the sliding lower edge (default: b2tt_records of the settings)")
     (OptionKey::B2ttScGate, bpo::value<std::string>()->default_value(""), "b2tt-sc: t(SC pair) - predicted base in [LO,HI] ns (default: b2tt_sc of the settings)")
+    (OptionKey::WindowB2tt, bpo::value<std::string>()->default_value(""), "b2tt-sc-win: window around the base of a predicted record [LO,HI] ns (empty: the default)")
+    (OptionKey::WindowRecord, bpo::value<std::string>()->default_value(""), "b2tt-sc-win: window around a record without a prediction [LO,HI] ns (empty: -11000,500)")
+    (OptionKey::WindowScMrpc, bpo::value<std::string>()->default_value(""), "b2tt-sc-win: window around the SC pair of an SC-MRPC coincidence [LO,HI] ns (empty: -1000,1000)")
+    (OptionKey::WindowTrailing, bpo::value<std::string>()->default_value("-1"), "b2tt-sc-win: trailing edges kept up to this much after a window [ns] (negative: 500)")
     (OptionKey::B2ttResetGap, bpo::value<std::string>()->default_value("60"), "b2tt-sc: restart the calibration after a gap between records longer than this [s]; 0: never")
     (OptionKey::B2ttResetPerSpill, bpo::value<bool>()->default_value(false)->implicit_value(true), "b2tt-sc: restart the calibration at every spill")
     (OptionKey::B2ttTriggerType, bpo::value<std::string>()->default_value("0"), "b2tt-sc: trigger type of the physics triggers")
@@ -290,7 +313,7 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::AllowUnassigned, bpo::value<bool>()->default_value(false)->implicit_value(true),
      "Skip E88 channel-map rows with '-' in fem_ip and ch instead of failing")
     (OptionKey::RunSettingsFile, bpo::value<std::string>()->default_value(""),
-     "File read at every RUN with 'kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|trigger|prescale|off' and 'prescale N' lines (empty: the start options for every run)")
+     "File read at every RUN with 'kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|b2tt-sc-win|trigger|prescale|off' and 'prescale N' lines (empty: the start options for every run)")
     (OptionKey::Suffix, bpo::value<std::string>()->default_value(""),
      "Suffix of run<NNNNNN>_<suffix>.marks.tsv and .summary.json (default: sc or ps from --kind)");
 }

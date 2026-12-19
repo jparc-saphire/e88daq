@@ -167,6 +167,7 @@ B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf, std::vect
   result.readyAtStart = Ready();
   fBases.clear();
   fScPairs.clear();
+  fRecordTimes.clear();
   const std::uint32_t tfFrame = tf.header->timeFrameId & nda::format::kFrameNumberMask;
   // Physics trigger records of the time frame, from every sub time frame.
   std::vector<Rec> recs;
@@ -230,6 +231,8 @@ B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf, std::vect
     fLastRecordNs = r.t;
     fLastSpill = r.spill;
     const double rr = r.t - fConfig.slopeNsPerTick * r.x;
+    B2ttRecordTime rt;
+    rt.recordNs = r.t - tfStart;
     if (fWindow.size() >= static_cast<std::size_t>(fConfig.records)) {
       const double base = fConfig.slopeNsPerTick * r.x + fMin.front().r;
       fBases.push_back(base);
@@ -241,8 +244,12 @@ B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf, std::vect
       // t(SC) - base in [lo, hi], with t(SC) = tfStart + relative time
       const double lo = base + fConfig.gateLoNs - tfStart, hi = base + fConfig.gateHiNs - tfStart;
       const auto it = std::lower_bound(fScPairs.begin(), fScPairs.end(), lo);
-      if (it != fScPairs.end() && *it <= hi) ++result.coincidences;
+      rt.predicted = true;
+      rt.baseNs = base - tfStart;
+      rt.coincident = it != fScPairs.end() && *it <= hi;
+      if (rt.coincident) ++result.coincidences;
     }
+    fRecordTimes.push_back(rt);
     // Slide the window: drop the oldest sample, push this one.
     if (fWindow.size() >= static_cast<std::size_t>(fConfig.records)) {
       const auto old = fWindow.front().index;

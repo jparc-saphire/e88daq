@@ -206,6 +206,41 @@ build/online-filter/bin/e88-b2tt-timing qa.dat.marks.tsv.timing.bin > triggers.t
   Merge workers in TF order accounting for wrap. Preserve the record frame number separately from the enclosing TF id.
   Check for a summary error, failed sends and missing upstream frames before interpreting the result.
 
+## B2TT with time windows (`b2tt-sc-win`)
+
+The selection of `b2tt-sc-qa` (calibration, gate, warm-up, hashed whole-frame samples, timing file and its defaults), with a
+smaller output: a time frame kept for B2TT-SC or SC-MRPC keeps only the TDC edges inside time windows.
+
+```bash
+build/online-filter/bin/e88-sc-filter --kind b2tt-sc-win --input run000123.dat --output win.dat \
+    --prescale 100 --param <e88param>/2026nov/index.txt --b2tt-slope 8.0003242
+```
+
+- Windows, relative to:
+  - the base of each predicted record of the time frame: `--window-b2tt LO,HI`, default [−2000, 500] ns. It holds the
+    SC pair of the gate ([−1500, −950] ns) and the E88 trigger (T1) when E16 triggers on it: in a run where it did, T1 came
+    452 ns before the base on average (rms 139 ns; 99% between −712 and −86 ns);
+  - the time of each record without a prediction (warm-up, after a reset): `--window-record LO,HI`, default
+    [−11000, 500] ns. A record comes 0.85 to 10.45 us after its trigger, so this window holds the trigger from the record
+    time alone;
+  - the SC pair of each SC-MRPC coincidence (warm-up decision): `--window-sc-mrpc LO,HI`, default [−1000, 1000] ns.
+  The windows of every record of the time frame are used, not only of those with an SC pair in the gate.
+- A leading edge is kept inside a window [LO, HI]; a trailing edge inside [LO, HI + T] with `--window-trailing T`, default
+  500 ns, so the trailing edge that gives the time over threshold of a leading edge near the end is kept. Overlapping windows
+  are merged; no word is written twice.
+- The E88 trigger (TRIG module 0, layer 0) and the MR clock (TRIG module 0, layer 2) keep all their edges. Words that are not
+  TDC edges (delimiters, throttling words, the records of the receiver board, the words of modules that are not HR-TDC) are
+  kept. The header lengths and the transferred size of the second delimiter are rewritten as above.
+- A prescaled time frame is whole. A window that reaches past the time frame keeps only the edges of this time frame.
+- The marks add the columns `windows` (after merging), `words_in` and `words_kept`. The summary adds the window options
+  (`window_b2tt_ns`, `window_record_ns`, `window_sc_mrpc_ns`, `window_trailing_ns`, `window_whole_planes`), the sums over the
+  windowed frames (`windowed_frames`, `windows`, `windowed_words_in`, `windowed_words_out`, `windowed_leading_kept`,
+  `windowed_leading_dropped`, `windowed_trailing_kept`, `windowed_trailing_dropped`, `windowed_whole_edges`,
+  `delimiter_sizes_rewritten`) and `b2tt_t1_residual_ns`: for every predicted record of every time frame, the nearest T1
+  leading edge within 5 us of the base, as t(T1) − base (n, mean, rms and the 1, 5, 50, 95, 99% quantiles). When E16
+  triggers on T1 it measures the precision of the prediction; otherwise T1 is unrelated and the residual is flat.
+- Output suffix `_b2tt-sc-win`.
+
 ## E16 accept-SC time distribution (`e88-e16-sc-scan`)
 
 An analysis helper, built with the other tools but not installed. It reads a FileSink file, forms the SC pairs and finds the accept
@@ -264,7 +299,7 @@ it otherwise, so the filter never holds up the run file; compare `received` in t
   `--e88-detector-def`, `--e88-channel-map`, `--e88-settings`), `--marks-dir` (required).
 - At every STOP it writes `<marks-dir>/runXXXXXX_sc.marks.tsv` (`_ps` for the plain prescale) and `runXXXXXX_sc.summary.json` (as the file version, plus `send_failed`).
   If the parameters cannot be read for the run, it logs the error, sends nothing and writes the error in the summary.
-- `--run-settings FILE` is read at every RUN (`core/RunSettings`): lines `kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|trigger|prescale|off` and `prescale N` replace the start
+- `--run-settings FILE` is read at every RUN (`core/RunSettings`): lines `kind sc|sc-mrpc|sc-mrpc-pairs|e16-sc|b2tt-sc|b2tt-sc-qa|b2tt-sc-win|trigger|prescale|off` and `prescale N` replace the start
   options for that run, so the filter can be changed between runs without restarting the session. `off` keeps nothing in the run.
   A file that cannot be read is an error of that run (nothing is sent). The summary records the kind and N used (`"filter": "off"` for off).
   `--suffix S` keeps the names `runXXXXXX_S.*` for every run whatever the kind (the side-output FileSink is started with one suffix);
