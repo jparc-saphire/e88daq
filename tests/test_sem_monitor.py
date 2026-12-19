@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'amaneq' / 'monitor'))
 import sem_monitor as sem  # noqa: E402
-from fake_busbridge import FakeBusBridgeBoard, UPPER, LOWER  # noqa: E402
+from fake_busbridge import FakeBusBridgeBoard, FakeBaseOnlyBoard, UPPER, LOWER  # noqa: E402
 
 EXEC_UP = 0x31000000
 
@@ -203,6 +203,171 @@ class SemMonitorTest(unittest.TestCase):
         self.assertEqual(self.board.log, [])
 
 
+HRTDC = [f'hrtdc{n}' for n in range(30, 37)]
+MANIFEST = """data_sources:
+  receiver: {endpoint: 127.0.0.1}
+%s
+timing_root: {endpoint: 127.0.0.1}
+operational_control:
+  boards:
+    root: {role: root, identity_address: 0xe0100000, identity_value: 0xf1000209}
+    receiver: {role: receiver, identity_address: 0x31600000, identity_value: 0x00020006}
+%s
+""" % ('\n'.join(f'  {b}: {{endpoint: 127.0.0.1}}' for b in HRTDC),
+       '\n'.join(f'    {b}: {{role: hrtdc, identity_address: 0xe0100000, identity_value: 0xc480020a}}' for b in HRTDC))
+RECEIVER = {'role': 'receiver', 'expected_identity': '0x00020006'}
+ROOT_ENTRY = {'role': 'root', 'expected_identity': 0xf1000209}
+
+
+class BaseOnlySemTest(unittest.TestCase):
+    """B2TT receiver and MIKUMARI primary: base FPGA only, identity by role, nothing written, no bus bridge."""
+
+    def setUp(self):
+        self.hrtdc = {}
+        for name in HRTDC:
+            board = FakeBusBridgeBoard()
+            self.addCleanup(board.close)
+            for mzn in board.mezzanines.values():
+                mzn.version = 0x804d0209
+            self.hrtdc[name] = board
+        self.receiver = FakeBaseOnlyBoard(identity=0x00020006, version=0x60c4020a)
+        self.root = FakeBaseOnlyBoard(version=0xf1000209)
+        self.addCleanup(self.receiver.close)
+        self.addCleanup(self.root.close)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.manifest = pathlib.Path(self.tmp.name) / 'setup.yaml'
+        self.manifest.write_text(MANIFEST)
+        self.log = io.StringIO()
+        self.boards = {name: ('127.0.0.1', ['up', 'low']) for name in HRTDC}
+        self.ports = {name: board.port for name, board in self.hrtdc.items()}
+        self.ports.update(receiver=self.receiver.port, root=self.root.port)
+
+    def cfg(self, base_only=None):
+        sem_cfg = {'boards': {name: ['up', 'low'] for name in HRTDC}, 'expected_base_version': 0xc480020a,
+                   'expected_mezzanine_version': [0x804c0209, 0x804d0209], 'rbcp_timeout_seconds': 0.3}
+        if base_only is not None:
+            sem_cfg['base_only'] = base_only
+        return {'archive_dir': self.tmp.name, 'manifest': str(self.manifest), 'sem': sem_cfg}
+
+    def monitor(self, base_only=None):
+        return sem.SemMonitor(self.cfg(base_only), self.boards, log=self.log, ports=self.ports)
+
+    def assert_read_only(self, board, role):
+        self.assertTrue(board.log)
+        self.assertEqual({cmd for cmd, _ in board.log}, {0xC0})                       # no write at all
+        self.assertTrue({addr for _, addr in board.log} <= sem.ROLE_READS[role])
+        self.assertFalse([a for _, a in board.log if a >> 28 in (3, 4) and a not in sem.ROLE_READS['receiver']])
+
+    def test_21_22_23_fpgas(self):
+        for base_only, n in ((None, 21), ({'receiver': RECEIVER}, 22), ({'receiver': RECEIVER, 'root': ROOT_ENTRY}, 23)):
+            m = self.monitor(base_only)
+            record = m.read_all()
+            rows = [row for fpgas in record['boards'].values() for row in fpgas.values()]
+            self.assertEqual((len(rows), all(r['ok'] for r in rows)), (n, True))
+            text = m.metrics(sem_metric)
+            self.assertIn(f'e88_amaneq_sem_targets {n}', text)
+            self.assertEqual(text.count('e88_amaneq_sem_read_ok{'), n)
+        self.assertEqual(record['roles']['receiver'], 'receiver')
+        self.assertEqual(record['roles']['root'], 'root')
+        self.assertIn('+', record['time'][19:] + '+')                                   # local time with its offset
+        self.assertIn('e88_amaneq_sem_target_info{board="receiver",fpga="base",kind="B2TT Receiver",role="receiver"} 1', text)
+        self.assertIn('e88_amaneq_sem_target_info{board="root",fpga="base",kind="MIKUMARI Primary",role="root"} 1', text)
+        self.assertIn('e88_amaneq_sem_target_info{board="hrtdc30",fpga="up",kind="Str-HRTDC",role="hrtdc"} 1', text)
+        self.assert_read_only(self.receiver, 'receiver')
+        self.assert_read_only(self.root, 'root')
+        self.assertNotIn(sem.BASE_VERSION, {a for _, a in self.receiver.log})             # receiver: flavor word only
+        self.assertNotIn(sem.RECEIVER_IDENTITY, {a for _, a in self.root.log})
+
+    def test_counts_clears_wraps_and_alarms(self):
+        both = {'receiver': RECEIVER, 'root': ROOT_ENTRY}
+        self.receiver.sem_count, self.root.sem_count = 5, 0xfffe
+        m = self.monitor(both)
+        first = m.read_all()['boards']
+        self.assertEqual((first['receiver']['base']['delta'], first['receiver']['base']['interval_seconds']), (None, None))
+        self.receiver.sem_count, self.root.sem_count = 1, 2          # receiver reconfigured (+1 after); root wrapped (+4)
+        self.receiver.status, self.root.status = 0x20, 0x10          # URE on the receiver, watchdog on the root
+        second = m.read_all()['boards']
+        self.assertEqual((second['receiver']['base']['delta'], second['receiver']['base'].get('cleared')), (1, True))
+        self.assertEqual((second['root']['base']['delta'], second['root']['base'].get('cleared')), (4, None))
+        self.assertIsNotNone(second['root']['base']['interval_seconds'])
+        self.assertEqual((second['receiver']['base']['uncorrectable'], second['root']['base']['watchdog']), (1, 1))
+        text = m.metrics(sem_metric)
+        self.assertIn('e88_amaneq_sem_alarm{alarm="uncorrectable",board="receiver",fpga="base"} 1', text)
+        self.assertIn('e88_amaneq_sem_alarm{alarm="watchdog",board="root",fpga="base"} 1', text)
+        self.assertIn('e88_amaneq_sem_corrections_total{board="receiver",fpga="base"} 1', text)
+        self.assertIn('e88_amaneq_sem_count_clears_total{board="receiver",fpga="base"} 1', text)
+        self.assertIn('e88_amaneq_sem_corrections_total{board="root",fpga="base"} 4', text)
+        self.assertIn('receiver/base: uncorrectable alarm raised', self.log.getvalue())
+        self.assert_read_only(self.receiver, 'receiver')
+        self.assert_read_only(self.root, 'root')
+
+    def test_one_failing_board_does_not_stop_the_others(self):
+        both = {'receiver': RECEIVER, 'root': ROOT_ENTRY}
+        cases = [('receiver', lambda b: setattr(b, 'identity', 0x00020003), 'stopped:IDENTITY_MISMATCH'),
+                 ('root', lambda b: setattr(b, 'version', 0xc480020a), 'stopped:IDENTITY_MISMATCH'),
+                 ('root', lambda b: b.drop.update(range(b.packets + 1, b.packets + 100)), 'stopped:TIMEOUT'),
+                 ('receiver', lambda b: b.buserr.add(sem.BASE_STATUS), 'stopped:BUSERR')]
+        for name, spoil, error in cases:
+            with self.subTest(name=name, error=error):
+                for path in (pathlib.Path(self.tmp.name) / 'sem-stopped').glob('*.json'):
+                    path.unlink()
+                for fake, identity, version in ((self.receiver, 0x00020006, 0x60c4020a), (self.root, None, 0xf1000209)):
+                    fake.identity, fake.version = identity, version
+                    fake.drop.clear()
+                    fake.buserr.clear()
+                board = getattr(self, name)
+                spoil(board)
+                m = self.monitor(both)
+                record = m.read_all()
+                self.assertEqual(record['boards'][name]['base']['error'], error)
+                others = [r for b, fpgas in record['boards'].items() if b != name for r in fpgas.values()]
+                self.assertEqual((len(others), all(r['ok'] for r in others)), (22, True))
+                if error == 'stopped:IDENTITY_MISMATCH':
+                    self.assertFalse({sem.BASE_STATUS, sem.BASE_SEM_COUNT} & {a for _, a in board.log[-4:]})
+                sent = len(board.log)
+                again = self.monitor(both)                               # a restarted monitor keeps away too
+                self.assertEqual(again.read_all()['boards'][name]['base']['error'], 'board_stopped')
+                self.assertEqual(len(board.log), sent)
+                self.assertIn(name, again.stopped_boards())
+                self.assertNotIn(f'e88_amaneq_sem_alarm{{alarm="uncorrectable",board="{name}"', again.metrics(sem_metric))
+                self.assertIn(f'e88_amaneq_sem_board_stopped{{board="{name}"}} 1', again.metrics(sem_metric))
+
+    def test_configuration_is_checked_before_any_access(self):
+        bad = [{'hrtdc30': RECEIVER},                                        # already an HR-TDC target
+               {'receiver': {**RECEIVER, 'slots': ['up']}},                   # no mezzanine on a base-only board
+               {'receiver': {'role': 'receiver'}},                            # identity missing
+               {'receiver': {'role': 'radmon', 'expected_identity': 1}},      # unknown role
+               {'receiver': ROOT_ENTRY},                                      # role differs from the manifest
+               {'root': {'role': 'root', 'expected_identity': 0xf1000208}},   # identity differs from the manifest
+               {'unknown': RECEIVER},                                         # not in the manifest
+               ['receiver']]
+        for base_only in bad:
+            with self.subTest(base_only=base_only):
+                with self.assertRaises((ValueError, TypeError)):
+                    self.monitor(base_only)
+        self.ports['receiver'] = self.hrtdc['hrtdc30'].port                  # same endpoint as an HR-TDC board
+        with self.assertRaises(ValueError):
+            self.monitor({'receiver': RECEIVER})
+        sent = [b.log for b in [*self.hrtdc.values(), self.receiver, self.root]]
+        self.assertEqual(sent, [[]] * 9)
+
+    def test_bridge_cannot_be_reached_on_a_base_only_board(self):
+        rbcp = sem.StrictRbcp('127.0.0.1', self.receiver.port, timeout=0.3, reads=sem.ROLE_READS['receiver'], writes=())
+        self.addCleanup(rbcp.close)
+        board = sem.Board(rbcp)
+        for call in (lambda: board.bridge_byte('up', sem.MZN_STATUS), lambda: board.base(sem.BASE_VERSION, 4),
+                     lambda: rbcp.read(0x30100000), lambda: rbcp.write(0xC2000000, 0)):
+            with self.assertRaises(sem.Refused):
+                call()
+        self.assertEqual(self.receiver.log, [])
+
+
+def sem_metric(metric_name, value, **labels):
+    text = ','.join(f'{k}="{v}"' for k, v in sorted(labels.items()))
+    return f"{metric_name}{{{text}}} {value}" if text else f"{metric_name} {value}"
+
+
 class CollectorSemTest(unittest.TestCase):
     """The SEM read runs inside the scaler cycle, under its board-access lock."""
 
@@ -267,6 +432,45 @@ class CollectorSemTest(unittest.TestCase):
             self.assertEqual(monitor.board_health.cycle()['boards']['a']['base']['error'], 'board_stopped')
             self.assertNotIn('base', calls.read_text())                         # nor the board-health reader
             self.assertEqual(len(board.log), sent)
+
+    def test_base_only_board_in_the_collector(self):
+        spec = importlib.util.spec_from_file_location('amaneq_monitor', ROOT / 'amaneq' / 'monitor' / 'amaneq-monitor.py')
+        mon = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mon)
+        board = FakeBusBridgeBoard()
+        self.addCleanup(board.close)
+        root = FakeBaseOnlyBoard(host='127.0.0.3', port=board.port)     # same RBCP port, another loopback address
+        self.addCleanup(root.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = pathlib.Path(tmp) / 'calls'
+            reader = pathlib.Path(tmp) / 'reader'
+            reader.write_text(f'#!/bin/sh\necho "$1 $2" >> {calls}\nexit 0\n')
+            reader.chmod(0o755)
+            manifest = pathlib.Path(tmp) / 'manifest'
+            manifest.write_text('data_sources:\n  a: {endpoint: 127.0.0.1}\ntiming_root: {endpoint: 127.0.0.3}\n'
+                                'operational_control:\n  boards:\n'
+                                '    root: {role: root, identity_address: 0xe0100000, identity_value: 0xf1000209}\n')
+            cfg = {'reader': str(reader), 'lock': str(pathlib.Path(tmp) / 'lock'), 'archive_dir': tmp,
+                   'manifest': str(manifest), 'mezzanines': str(reader), 'rbcp_port': board.port,
+                   'reader_timeout_seconds': 2, 'period_seconds': 4, 'heartbeat_seconds': 2 ** 16 / 125e6,
+                   'max_interval_seconds': 100,
+                   'board_health': {'boards': ['a', 'root'], 'reader': str(reader)},
+                   'sem': {'boards': {'a': ['up']}, 'expected_base_version': 0xc480020a,
+                           'expected_mezzanine_version': 0x804c0209,
+                           'base_only': {'root': {'role': 'root', 'expected_identity': 0xf1000209}}}}
+            monitor = mon.Monitor(cfg, {'a': ('127.0.0.1', ['up'])})
+            monitor.sem.log = io.StringIO()
+            record = monitor.cycle(0)
+            self.assertTrue(record['sem']['boards']['root']['base']['ok'])
+            self.assertEqual(set(record['boards']), {'a'})                       # no scaler read of the root
+            self.assertIn('e88_amaneq_sem_targets 3', monitor.metrics())
+            root.version = 0x12345678
+            monitor.sem.identified.discard('root')                               # as after a restart
+            self.assertEqual(monitor.cycle(1)['sem']['boards']['root']['base']['error'], 'stopped:IDENTITY_MISMATCH')
+            health = monitor.board_health.cycle()['boards']
+            self.assertEqual(health['root']['base']['error'], 'board_stopped')
+            self.assertNotIn('127.0.0.3', calls.read_text())                      # board health kept away from it
+            self.assertEqual({c for c, _ in root.log}, {0xC0})
 
 
 if __name__ == '__main__':
