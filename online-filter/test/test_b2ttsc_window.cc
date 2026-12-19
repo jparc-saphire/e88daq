@@ -216,16 +216,16 @@ int main() {
     };
     // Calibration: one record with lag 0 (warm-up, not kept).
     CHECK(!process(Frame(500, {}, {{5000, 0}}), nullptr));
-    // A trigger at 100000 with its SC pair 1200 ns before (in the gate [-1500, -950]); record made 2000 ns later.
+    // A trigger at 100000 with its SC pair 1100 ns before (in the gate [-1150, -1000]); record made 2000 ns later.
     std::set<std::tuple<int, bool, long>> kept;
-    CHECK(process(Frame(501, {{0, 98795}, {1, 98805}, {0, 98830, false}, {1, 98840, false},  // the SC pair
+    CHECK(process(Frame(501, {{0, 98895}, {1, 98905}, {0, 98930, false}, {1, 98940, false},  // the SC pair
                               {20, 99500},                                                  // inside the window
                               {21, 101400}, {21, 101600, false},                            // after it
                               {2, 300000},                                                  // far away
                               {40, 100015}, {40, 400000}, {42, 10}},                        // T1 and MR clock
                          {{100000, 2000}}),
                   &kept));
-    const std::set<std::tuple<int, bool, long>> want = {L(0, 98795), L(1, 98805), T(0, 98830), T(1, 98840),
+    const std::set<std::tuple<int, bool, long>> want = {L(0, 98895), L(1, 98905), T(0, 98930), T(1, 98940),
                                                         L(20, 99500), L(40, 100015), L(40, 400000), L(42, 10)};
     CHECK(kept == want);
     // Same selection as b2tt-sc-qa: an SC pair outside the gate is not kept.

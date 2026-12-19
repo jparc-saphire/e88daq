@@ -91,6 +91,8 @@ struct ScFilterOptions {
   double b2ttResetGapS = 60;    // reset the calibration after a gap between records longer than this [s]; <= 0: never
   bool b2ttResetPerSpill = false;
   int b2ttTriggerType = 0;      // trigger type of the physics triggers
+  int b2ttDriftBlocks = -1;     // blocks of the drift fit of the edge; < 0: 8 for b2tt-sc-qa and b2tt-sc-win, 0 (fixed slope) otherwise
+  double b2ttJumpNs = 2000;     // a step of the edge larger than this restarts the drift fit
   // b2tt-sc-win: the windows kept [ns]; each pair is relative to the base of a predicted record, to the time of a record
   // without a prediction, and to the SC pair of an SC-MRPC coincidence; trailing edges are kept up to winTrailingNs later.
   bool haveWinB2tt = false, haveWinRecord = false, haveWinScMrpc = false;
@@ -114,7 +116,8 @@ struct ScFilterCounts {
   std::uint64_t e16ScPass = 0, e16Accepts = 0, e16ScCoincidences = 0;
   // b2tt-sc kind: time frames decided with the B2TT gate and before the calibration was ready, kept by the gate, records seen,
   // records with a prediction, predicted records with an SC pair in the gate
-  std::uint64_t b2ttReadyFrames = 0, b2ttWarmupFrames = 0, b2ttPass = 0, b2ttRecords = 0, b2ttPredicted = 0, b2ttCoincidences = 0;  // e16-sc kind: time frames kept, accept edges, coincident accepts
+  std::uint64_t b2ttReadyFrames = 0, b2ttWarmupFrames = 0, b2ttPass = 0, b2ttRecords = 0, b2ttPredicted = 0, b2ttCoincidences = 0;
+  std::uint64_t b2ttRecordsKept = 0;     // b2tt kinds: records in the time frames written  // e16-sc kind: time frames kept, accept edges, coincident accepts
   std::map<int, std::uint64_t> passByFirstModule;
   // b2tt-sc-win: time frames written with the windows, and the sums of their pruning
   std::uint64_t windowedFrames = 0;

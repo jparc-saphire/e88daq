@@ -40,13 +40,6 @@ void MakePairs(std::vector<double>& a, std::vector<double>& b, double window, st
   }
 }
 
-struct Rec {
-  std::uint32_t frame;
-  std::uint16_t count;
-  std::uint64_t ts;
-  int spill;
-};
-
 }  // namespace
 
 bool B2ttScFilter::Configure(const nda::e88::DetectorDef& def, const nda::e88::ChannelMap& map,
@@ -69,6 +62,10 @@ bool B2ttScFilter::Configure(const nda::e88::DetectorDef& def, const nda::e88::C
   }
   if (config.b2ttDataType < 0) {
     error = "the data type of the B2TT records is needed (b2tt_data_type of the settings)";
+    return false;
+  }
+  if (config.driftBlocks < 0 || !(config.jumpNs > 0)) {
+    error = "the drift blocks of the B2TT calibration must not be negative and the jump must be positive";
     return false;
   }
   fConfig = config;
@@ -102,6 +99,8 @@ bool B2ttScFilter::Configure(const nda::e88::DetectorDef& def, const nda::e88::C
   fFrames = 0;
   fLastSpill = -1;
   fIndex = fResets = fRecordsSeen = 0;
+  fDrift = 0;
+  fJumps = 0;
   Reset();
   fResets = 0;
   return true;
@@ -110,7 +109,47 @@ bool B2ttScFilter::Configure(const nda::e88::DetectorDef& def, const nda::e88::C
 void B2ttScFilter::Reset() {
   fWindow.clear();
   fMin.clear();
+  fBlocks.clear();
+  fBlockRecords = 0;
   ++fResets;
+}
+
+void B2ttScFilter::PushMin(const Sample& s) {
+  const double e = Edge(s);
+  while (!fMin.empty() && Edge(fMin.back()) >= e) fMin.pop_back();
+  fMin.push_back(s);
+}
+
+// Blocks of `records` records: the minimum of each, a straight line through the last minima, and the sliding minimum
+// taken again relative to the new line.
+void B2ttScFilter::AddToBlock(const Sample& s) {
+  if (fConfig.driftBlocks <= 0) return;
+  if (fBlockRecords == 0 || Edge(s) < Edge(fBlockMin)) fBlockMin = s;
+  if (++fBlockRecords < fConfig.records) return;
+  fBlockRecords = 0;
+  if (!fBlocks.empty() && std::fabs(Edge(fBlockMin) - Edge(fBlocks.back())) > fConfig.jumpNs) {
+    fBlocks.clear();
+    ++fJumps;
+  }
+  fBlocks.push_back(fBlockMin);
+  while (fBlocks.size() > static_cast<std::size_t>(fConfig.driftBlocks)) fBlocks.pop_front();
+  if (fBlocks.size() < 2) return;
+  double mx = 0, mr = 0;
+  for (const auto& b : fBlocks) {
+    mx += b.x;
+    mr += b.r;
+  }
+  mx /= static_cast<double>(fBlocks.size());
+  mr /= static_cast<double>(fBlocks.size());
+  double sxx = 0, sxr = 0;
+  for (const auto& b : fBlocks) {
+    sxx += (b.x - mx) * (b.x - mx);
+    sxr += (b.x - mx) * (b.r - mr);
+  }
+  if (!(sxx > 0)) return;
+  fDrift = sxr / sxx;
+  fMin.clear();
+  for (const auto& w : fWindow) PushMin(w);
 }
 
 double B2ttScFilter::UnwrapFrame(std::uint32_t frame) {
@@ -161,6 +200,66 @@ void B2ttScFilter::MakeScPairs(const nda::format::TimeFrameView& tf, std::uint32
   std::sort(fScPairs.begin(), fScPairs.end());
 }
 
+B2ttPrediction B2ttScFilter::Predict(std::uint32_t timeFrameId, const std::vector<B2ttRecordIn>& recs) {
+  B2ttPrediction result;
+  fRecordTimes.clear();
+  if (recs.empty()) return result;
+  const std::uint32_t tfFrame = timeFrameId & nda::format::kFrameNumberMask;
+  if (!fHaveRef) {
+    fHaveRef = true;
+    fLastFrame = recs.front().frame & nda::format::kFrameNumberMask;
+    fFrames = 0;
+    fTs0 = recs.front().timestamp;
+    fLastRecordNs = 0;
+    fLastSpill = recs.front().spill;
+  }
+  const double tfStart = UnwrapFrame(tfFrame) * kFrameNs;
+  struct Timed {
+    double t;
+    double x;
+    int spill;
+  };
+  std::vector<Timed> timed;
+  timed.reserve(recs.size());
+  for (const auto& r : recs) {
+    const double t = UnwrapFrame(r.frame) * kFrameNs + r.count * nda::e88::kHeartbeatCountNs;
+    const double x = static_cast<double>(static_cast<std::int64_t>(r.timestamp - fTs0));
+    timed.push_back(Timed{t, x, r.spill});
+  }
+  std::sort(timed.begin(), timed.end(), [](const Timed& a, const Timed& b) { return a.t < b.t; });
+  const std::uint64_t resetsBefore = fResets;
+  for (const auto& r : timed) {
+    ++result.records;
+    ++fRecordsSeen;
+    if ((fConfig.resetGapNs > 0 && fRecordsSeen > 1 && r.t - fLastRecordNs > fConfig.resetGapNs) ||
+        (fConfig.resetPerSpill && r.spill != fLastSpill))
+      Reset();
+    fLastRecordNs = r.t;
+    fLastSpill = r.spill;
+    B2ttRecordTime rt;
+    rt.recordNs = r.t - tfStart;
+    if (fWindow.size() >= static_cast<std::size_t>(fConfig.records)) {
+      // base = slope * x + the lower edge of r, the edge following the fitted drift
+      rt.predicted = true;
+      rt.baseNs = (fConfig.slopeNsPerTick + fDrift) * r.x + Edge(fMin.front()) - tfStart;
+      ++result.predicted;
+    }
+    fRecordTimes.push_back(rt);
+    // Slide the window: drop the oldest sample, push this one.
+    if (fWindow.size() >= static_cast<std::size_t>(fConfig.records)) {
+      const auto old = fWindow.front().index;
+      fWindow.pop_front();
+      if (!fMin.empty() && fMin.front().index == old) fMin.pop_front();
+    }
+    const Sample s{fIndex++, r.x, r.t - fConfig.slopeNsPerTick * r.x};
+    fWindow.push_back(s);
+    PushMin(s);
+    AddToBlock(s);
+  }
+  result.resets = static_cast<int>(fResets - resetsBefore);
+  return result;
+}
+
 B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf, std::vector<std::uint64_t>* triggerWords) {
   if (triggerWords) triggerWords->clear();
   B2ttScResult result;
@@ -168,9 +267,8 @@ B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf, std::vect
   fBases.clear();
   fScPairs.clear();
   fRecordTimes.clear();
-  const std::uint32_t tfFrame = tf.header->timeFrameId & nda::format::kFrameNumberMask;
   // Physics trigger records of the time frame, from every sub time frame.
-  std::vector<Rec> recs;
+  std::vector<B2ttRecordIn> recs;
   std::vector<std::uint64_t> words;
   for (const auto& stf : tf.subFrames) {
     for (const auto& hbf : stf.frames) {
@@ -189,7 +287,12 @@ B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf, std::vect
           nda::e88::B2ttRecord r;
           if (nda::e88::DecodeB2ttRecord(words.data(), words.size(), r) && r.recordType == nda::e88::B2ttRecord::kTrigger &&
               r.formatVersion == 2 && r.timeValid && r.triggerType == fConfig.triggerType) {
-            recs.push_back(Rec{r.frameNumber, r.heartbeatCount, r.timestamp, r.spillId});
+            B2ttRecordIn in;
+            in.frame = r.frameNumber;
+            in.count = r.heartbeatCount;
+            in.timestamp = r.timestamp;
+            in.spill = r.spillId;
+            recs.push_back(in);
             if (triggerWords) triggerWords->insert(triggerWords->end(), words.begin(), words.end());
           }
           words.clear();
@@ -198,74 +301,22 @@ B2ttScResult B2ttScFilter::Judge(const nda::format::TimeFrameView& tf, std::vect
     }
   }
   if (recs.empty()) return result;
-  if (!fHaveRef) {
-    fHaveRef = true;
-    fLastFrame = recs.front().frame & nda::format::kFrameNumberMask;
-    fFrames = 0;
-    fTs0 = recs.front().ts;
-    fLastRecordNs = 0;
-    fLastSpill = recs.front().spill;
+  const auto p = Predict(tf.header->timeFrameId, recs);
+  result.records = p.records;
+  result.predicted = p.predicted;
+  result.resets = p.resets;
+  if (p.predicted > 0) MakeScPairs(tf, tf.header->timeFrameId & nda::format::kFrameNumberMask);
+  for (auto& rt : fRecordTimes) {
+    if (!rt.predicted) continue;
+    fBases.push_back(rt.baseNs);
+    // t(SC) - base in [lo, hi]; both relative to the time frame
+    const double lo = rt.baseNs + fConfig.gateLoNs, hi = rt.baseNs + fConfig.gateHiNs;
+    const auto it = std::lower_bound(fScPairs.begin(), fScPairs.end(), lo);
+    rt.coincident = it != fScPairs.end() && *it <= hi;
+    if (rt.coincident) ++result.coincidences;
   }
-  const double tfStart = UnwrapFrame(tfFrame) * kFrameNs;
-  struct Timed {
-    double t;
-    double x;
-    int spill;
-  };
-  std::vector<Timed> timed;
-  timed.reserve(recs.size());
-  for (const auto& r : recs) {
-    const double t = UnwrapFrame(r.frame) * kFrameNs + r.count * nda::e88::kHeartbeatCountNs;
-    const double x = static_cast<double>(static_cast<std::int64_t>(r.ts - fTs0));
-    timed.push_back(Timed{t, x, r.spill});
-  }
-  std::sort(timed.begin(), timed.end(), [](const Timed& a, const Timed& b) { return a.t < b.t; });
-  bool havePairs = false;
-  const std::uint64_t resetsBefore = fResets;
-  for (const auto& r : timed) {
-    ++result.records;
-    ++fRecordsSeen;
-    if ((fConfig.resetGapNs > 0 && fRecordsSeen > 1 && r.t - fLastRecordNs > fConfig.resetGapNs) ||
-        (fConfig.resetPerSpill && r.spill != fLastSpill))
-      Reset();
-    fLastRecordNs = r.t;
-    fLastSpill = r.spill;
-    const double rr = r.t - fConfig.slopeNsPerTick * r.x;
-    B2ttRecordTime rt;
-    rt.recordNs = r.t - tfStart;
-    if (fWindow.size() >= static_cast<std::size_t>(fConfig.records)) {
-      const double base = fConfig.slopeNsPerTick * r.x + fMin.front().r;
-      fBases.push_back(base);
-      ++result.predicted;
-      if (!havePairs) {
-        MakeScPairs(tf, tfFrame);
-        havePairs = true;
-      }
-      // t(SC) - base in [lo, hi], with t(SC) = tfStart + relative time
-      const double lo = base + fConfig.gateLoNs - tfStart, hi = base + fConfig.gateHiNs - tfStart;
-      const auto it = std::lower_bound(fScPairs.begin(), fScPairs.end(), lo);
-      rt.predicted = true;
-      rt.baseNs = base - tfStart;
-      rt.coincident = it != fScPairs.end() && *it <= hi;
-      if (rt.coincident) ++result.coincidences;
-    }
-    fRecordTimes.push_back(rt);
-    // Slide the window: drop the oldest sample, push this one.
-    if (fWindow.size() >= static_cast<std::size_t>(fConfig.records)) {
-      const auto old = fWindow.front().index;
-      fWindow.pop_front();
-      if (!fMin.empty() && fMin.front().index == old) fMin.pop_front();
-    }
-    const Sample s{fIndex++, rr};
-    fWindow.push_back(s);
-    while (!fMin.empty() && fMin.back().r >= rr) fMin.pop_back();
-    fMin.push_back(s);
-  }
-  result.resets = static_cast<int>(fResets - resetsBefore);
   result.scPairs = static_cast<int>(fScPairs.size());
   result.pass = result.coincidences > 0;
-  // Bases are reported relative to the time frame start.
-  for (double& b : fBases) b -= tfStart;
   return result;
 }
 
