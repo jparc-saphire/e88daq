@@ -138,6 +138,70 @@ class RecoveryTests(unittest.TestCase):
         edges.observe(TWO % (1, 0, 1, 0), 130, 300)
         self.assertEqual(json.loads(path.read_text())['observed'], 129)
 
+    def test_live_root_fields(self):
+        responses = [dict(fTitle='gen'), dict(fArray=[0, 80, 40]), dict(fEntries=12), dict(fTitle='gen')]
+        with patch.object(recovery.urllib.request, 'urlopen',
+                          side_effect=[io.StringIO(json.dumps(row)) for row in responses]) as get:
+            self.assertEqual(recovery.monitor_sample('monitor/'), ('gen', 40, 12))
+        self.assertEqual(get.call_args_list[2].args[0], 'monitor/DAQ/B2TT/record_types/root.json')
+
+    def test_live_monitor_without_alarm_files(self):
+        self.sessions.env.pop('SESSION_ALARM_DIR')
+        self.sessions.monitor = recovery.LiveMonitor('monitor', 30)
+        self.hooks[0]['time'] = self.now - 60
+        self.write_hooks()
+        self.sessions.armed_at = self.now - 50
+        def immediate(target, args, daemon):
+            return Mock(start=lambda: target(*args))
+        with patch('threading.Thread', side_effect=immediate), patch.object(recovery.time, 'monotonic') as clock, \
+                patch.object(recovery, 'monitor_sample') as sample:
+            for second in range(31):
+                clock.return_value = second
+                sample.return_value = ('gen', 100 + second, 12)
+                result = self.advance()
+                if second < 30:
+                    self.assertEqual(result, self.sample)
+            self.assertEqual(sample.call_count, 7)
+            self.assertEqual(result['source'], 'b2tt')
+            self.assertEqual(result['recovery'], 'stop')
+
+    def test_monitor_only_during_running(self):
+        monitor = self.sessions.monitor = recovery.LiveMonitor('monitor', 30)
+        with patch('threading.Thread') as thread:
+            self.advance()
+            pending = thread.call_args.kwargs['args']
+            self.sessions.advance_recovery(self.owner, self.version, '', False, self.sample, '')
+            self.assertIsNone(monitor.watch)
+            with patch.object(recovery, 'monitor_sample', return_value=('gen', 100, 20)):
+                monitor.read(*pending)
+            self.assertIsNone(monitor.edge)
+            self.assertIsNone(monitor.watch)
+            self.sample['state'] = 'STOPPED'
+            self.advance()
+            self.sample['state'] = 'RUNNING'
+            self.hooks.append(dict(event='pre-stop', status='OK'))
+            self.write_hooks()
+            self.advance()
+            self.old['running'] = False
+            self.advance()
+            thread.assert_called_once()
+            self.assertIsNone(self.sessions.recovery)
+
+    def test_monitor_failure_and_run_change(self):
+        monitor = recovery.LiveMonitor('monitor', 30)
+        with patch('threading.Thread') as thread, patch.object(recovery, 'monitor_sample', side_effect=OSError):
+            monitor.poll('old', self.sessions.lock)
+            old = thread.call_args.kwargs['args']
+            monitor.poll('new', self.sessions.lock)
+            monitor.read(*old)
+            self.assertEqual(monitor.note, 'waiting for counters')
+            monitor.poll('new', self.sessions.lock)
+            monitor.read(*thread.call_args.kwargs['args'])
+            self.assertIn('unavailable', monitor.note)
+            self.assertIsNone(monitor.edge)
+        with self.assertRaises(ValueError):
+            recovery.LiveMonitor('monitor', 1)
+
     def test_histogram_watch(self):
         watch = recovery.HistogramWatch(20)
         self.assertIsNone(watch.observe(0, 'a', 100, 5))

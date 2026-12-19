@@ -358,6 +358,8 @@ class Sessions:
         self.base.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.recovery = None
+        url = env.get('SESSION_ANALYZER_URL')
+        self.monitor = auto_reconfig.LiveMonitor(url, env.get('SESSION_B2TT_STALL_SECONDS', 30)) if url else None
         self.armed_at = 0
         self.last_attempt = 0
         self.proc = None
@@ -528,8 +530,8 @@ class Sessions:
     def start(self, run_number, no_file=False, proposed=None, filter_only=False,
               auto_sync=False, auto_reconfig=False, recovering=False):
         if auto_reconfig and not (auto_sync and self.reconfig_command() and
-                                  private_directory(self.env.get('SESSION_ALARM_DIR'))):
-            raise ValueError('Auto reconfig needs Auto sync, alarm directory and reconfiguration command')
+                                  (self.monitor or private_directory(self.env.get('SESSION_ALARM_DIR')))):
+            raise ValueError('Auto reconfig needs Auto sync, alarm source and reconfiguration command')
         if filter_only:
             no_file = True
         with self.lock:
@@ -592,15 +594,29 @@ class Sessions:
                 return sample
             try:
                 if not self.recovery:
-                    if not re.fullmatch('[0-9]{1,6}', run) or 'error' in sample:
+                    # Only the owner sends a run for a fresh, settled RUNNING summary.
+                    if (not re.fullmatch('[0-9]{1,6}', run) or 'error' in sample
+                            or sample.get('state') != 'RUNNING'):
+                        if self.monitor:
+                            self.monitor.pause()
                         return sample
                     state = self.state()
                     end_id = self.end_id(state)
+                    live = None
+                    if self.monitor:
+                        try:
+                            last = auto_reconfig.hooks(state['out'])[-1] if end_id else {}
+                        except (OSError, ValueError, IndexError, KeyError):
+                            last = {}
+                        if (not isinstance(last, dict) or last.get('event') != 'post-run'
+                                or last.get('status') != 'OK' or last.get('run_number') != int(run)):
+                            self.monitor.pause()
+                            return sample
+                        live = self.monitor.poll((version, end_id, run, last.get('time')), self.lock)
                     if not end_id:
                         return sample
-                    now = time.time()
-                    source = auto_reconfig.alarm(self.env['SESSION_ALARM_DIR'], state, int(run),
-                                                  self.armed_at, now)
+                    source = auto_reconfig.alarm(self.env.get('SESSION_ALARM_DIR'), state, int(run),
+                                                  self.armed_at, time.time(), live)
                     if not source:
                         return sample
                     if self.last_attempt and time.monotonic() - self.last_attempt < 600:
@@ -610,6 +626,8 @@ class Sessions:
                     self.last_attempt = time.monotonic()
                     self.recovery = auto_reconfig.Recovery(state, int(run), source, end_id)
                     self.recovery.devices = devices
+                    if self.monitor:
+                        self.monitor.pause()
                     self.log_recovery(source + ' alarm', state['out'])
                 plan = self.recovery
                 phase = plan.step(self, sent_end)
@@ -636,6 +654,8 @@ class Sessions:
             if (Path(state['out']) / 'timeframe' / f'force-end-{end_id}.request').exists():
                 raise ValueError('Session ending')
             result = self.sync.change(enable, version, token)
+            if not enable and result['changed'] and self.monitor:
+                self.monitor.pause()
             if enable and result['changed']:
                 self.armed_at = time.time()
             return result
@@ -667,6 +687,8 @@ class Sessions:
         if end_id:
             info['end_id'] = end_id
             info['sync'] = self.sync.status()
+            if self.monitor and info['sync']['reconfig']:
+                info['sync']['monitor'] = self.monitor.note
             info['controller_up'] = s.get('controller_up', False)
             info['ending'] = (Path(s['out']) / 'timeframe' / f'force-end-{end_id}.request').is_file()
         if s.get('filter_only'):
@@ -940,7 +962,7 @@ says "prepare required"). Boards that are READY are not touched.</span>{done}</f
                              f'<code>{esc(kind)}</code>, prescale <code>{esc(factor)}</code>. Change them in the controller.{off}</span>')
         else:
             settings_note = '<span class="muted main-note">Keep every time frame. The filter starts as given by the session command.</span>'
-        available = bool(sessions.reconfig_command() and private_directory(sessions.env.get('SESSION_ALARM_DIR')))
+        available = bool(sessions.reconfig_command() and (sessions.monitor or private_directory(sessions.env.get('SESSION_ALARM_DIR'))))
         parts.append(f'''<form class="box" method="post" action="start">
 <label>Run number <input type="number" id="run_number" name="run_number" min="1" max="999999" required value="{proposed}"></label>
 <input type="hidden" id="proposed" name="proposed" value="{proposed}"> <span id="run-hint" class="muted"></span>
