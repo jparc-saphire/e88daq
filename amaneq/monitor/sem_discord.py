@@ -9,6 +9,8 @@ An alarm counts as cleared only from a fresh sample (sample_age_seconds within -
 not read (stopped board, missing or stale sample) stays raised. FPGAs are named board/fpga, with the board kind
 (B2TT Receiver, MIKUMARI Primary) when the collector reports it.
 With --alarm-dir and --apply, publish SEU edges for automatic recovery. The monitor never controls boards.
+--ignore-fpga drops the FPGAs of that name (for example up and low, the HR-TDC mezzanines, which the base
+reconfiguration does not reload) from both the posts and the recovery edges; the collector still reports them.
 
 Without --apply the messages are only printed. The webhook file is the one written by
 `run-control/run_discord.py --configure` (a private file owned by this user).
@@ -56,17 +58,17 @@ def _rows(pattern, text):
             yield labels, labels.get('board', '') + '/' + labels.get('fpga', ''), m.group(2)
 
 
-def uncorrectable(text, max_age=None):
+def uncorrectable(text, max_age=None, ignore=()):
     """({'board/fpga'} with the uncorrectable alarm at 1, {'board/fpga'} whose alarm is known from a fresh sample).
 
     The collector reports the alarm only for an FPGA it has read; a missing alarm is not a cleared one. With max_age,
     a sample older than max_age seconds (or without an age) does not count as seen, so it cannot clear an alarm;
-    an alarm at 1 counts as raised whatever its age.
+    an alarm at 1 counts as raised whatever its age. FPGAs whose fpga label is in ignore are left out.
     """
     ages = {name: float(value) for _, name, value in _rows(AGE, text)}
     raised, seen = set(), set()
     for labels, name, value in _rows(ALARM, text):
-        if labels.get('alarm') != 'uncorrectable':
+        if labels.get('alarm') != 'uncorrectable' or labels.get('fpga') in ignore:
             continue
         if float(value) == 1:
             raised.add(name)
@@ -142,9 +144,9 @@ class RecoveryEdges:
         self.latched = set()
         self.publish = _load('auto_reconfig', HERE.parent.parent / 'nestdaq/lib/auto_reconfig.py').publish
 
-    def observe(self, text, now, max_age):
+    def observe(self, text, now, max_age, ignore=()):
         ages = {name: float(value) for _, name, value in _rows(AGE, text)}
-        raised, seen = uncorrectable(text, max_age)
+        raised, seen = uncorrectable(text, max_age, ignore)
         self.latched -= seen - raised
         fresh = {name for name in raised if 0 <= ages.get(name, -1) <= min(max_age, 30)}
         new = fresh - self.latched
@@ -164,6 +166,8 @@ def main(argv=None):
     ap.add_argument('--poll', type=float, default=10)
     ap.add_argument('--max-age', type=float, default=300,
                     help='a sample older than this (seconds) cannot clear an alarm (default 300)')
+    ap.add_argument('--ignore-fpga', action='append', default=[], metavar='FPGA',
+                    help='do not post or publish alarms of FPGAs with this fpga label (e.g. up); repeat for more')
     ap.add_argument('--once', action='store_true', help='check once and exit')
     ap.add_argument('--apply', action='store_true', help='post to Discord (otherwise print only)')
     ap.add_argument('--test-post', action='store_true', help='post one test message and exit (with --apply)')
@@ -204,10 +208,10 @@ def main(argv=None):
             failing = False
             if edges:
                 try:
-                    edges.observe(text, time.time(), a.max_age)
+                    edges.observe(text, time.time(), a.max_age, set(a.ignore_fpga))
                 except OSError as error:
                     print(f'#W: SEU alarm file unavailable: {error}', file=sys.stderr, flush=True)
-            raised, seen = uncorrectable(text, a.max_age)
+            raised, seen = uncorrectable(text, a.max_age, set(a.ignore_fpga))
             notifier.step(time.time(), raised, runrecord.daq_active(a.data_dir) is not None, seen, kinds(text))
         except OSError as error:
             if not failing:
