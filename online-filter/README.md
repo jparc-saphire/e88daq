@@ -161,16 +161,25 @@ passes when `t(SC pair) - base` is in `--b2tt-sc-gate LO,HI`. The prediction of 
   output); after that by the gate (reason `b2tt-sc`). In both cases the SC and MRPC hits without a partner are removed from the
   output, as in `sc-mrpc-pairs`; the other hits and the records are kept. The records of every time frame are read in both cases.
 - Several filter devices side by side (`--filter-workers N`) each see about 1/N of the records and calibrate on their own. The
-  lower edge needs a few hundred records per device; with 500 records and 10 devices the base is within -35..+110 ns of its
-  value for 99% of the triggers.
+  lower edge needs a few hundred records per device.
+- The ratio of the two clocks drifts slowly (seen: 20 to 90 ns per second, different from run to run), so with a fixed slope the
+  minimum over the records lags behind the edge by the drift over the time those records span: with 10 devices that is
+  2.5 to 5 s, and the base came 20 to 200 ns early depending on the run, with a spread of about ±200 ns. With
+  `--b2tt-drift-blocks B` the records are also cut into blocks of `--b2tt-records` records, a straight line is fitted through
+  the minima of the last B blocks (from two blocks on) and the minimum is taken relative to that line. With B = 8 the base
+  follows the edge within about 20 ns (rms) in the same runs. A block minimum that moves by more than `--b2tt-jump-ns`
+  (default 2000 ns) from the one before (a step of a clock) starts the fit again; the fitted drift is kept over the restarts
+  of the calibration.
 - A trigger whose record is in the next time frame (record delay plus the distance of the gate, about 1% of the triggers) is not
   seen. Records of other trigger types and records without a valid E88 time are not used.
 - Options: `--b2tt-slope X`, `--b2tt-records N`, `--b2tt-sc-gate LO,HI` (defaults `b2tt_slope`, `b2tt_records`, `b2tt_sc` of the
-  settings; without them the filter does not start), `--b2tt-reset-gap-s S`, `--b2tt-reset-per-spill`, `--b2tt-trigger-type T`, and
-  the `sc-mrpc` windows for the time frames before the calibration. The settings need `b2tt_data_type`.
+  settings; without them the filter does not start), `--b2tt-reset-gap-s S`, `--b2tt-reset-per-spill`, `--b2tt-trigger-type T`,
+  `--b2tt-drift-blocks B` (default 0 for this kind: fixed slope), `--b2tt-jump-ns NS`, and the `sc-mrpc` windows for the time
+  frames before the calibration. The settings need `b2tt_data_type`.
 - The marks have the columns `b2tt_ready` (1: decided by the gate), `b2tt_records` and `b2tt_coincidences`. The summary adds the
   calibration options, `b2tt_ready_frames`, `b2tt_warmup_frames`, `b2tt_pass`, `b2tt_trigger_records`, `b2tt_predicted`,
-  `b2tt_coincidences`, `b2tt_resets`, and the `sc-mrpc-pairs` fields (`pruned_*` count the frames of both kinds). Output suffix `_b2tt-sc`.
+  `b2tt_coincidences`, `b2tt_resets`, `b2tt_drift_ns_per_s` (the fitted drift at the end), `b2tt_jumps`, `b2tt_records_kept`
+  and `b2tt_records_kept_fraction` (records in the time frames written, of all records), and the `sc-mrpc-pairs` fields (`pruned_*` count the frames of both kinds). Output suffix `_b2tt-sc`.
 
 ```bash
 build/online-filter/bin/e88-sc-filter --kind b2tt-sc --input run000123.dat --output run000123_b2tt-sc.dat --prescale 100 \
@@ -180,8 +189,11 @@ build/online-filter/bin/e88-sc-filter --kind b2tt-sc --input run000123.dat --out
 ## B2TT with timing and whole-frame samples (`b2tt-sc-qa`)
 
 This opt-in mode uses the same B2TT calibration and warm-up logic. Supply the slope from the settings or the command line.
-The defaults for this mode are 500 records, a gate of [−1500, −950] ns, SC and MRPC decision windows of 10 and 16 ns,
-and a warm-up coincidence interval of [−5, 20] ns. Explicit window and record options take precedence, including options
+The defaults for this mode are 500 records, the drift fit with 8 blocks, a gate of [−1150, −1000] ns (with
+`--b2tt-drift-blocks 0`: [−1500, −950] ns), SC and MRPC decision windows of 10 and 16 ns, and a warm-up coincidence interval
+of [−5, 20] ns. With the drift fit, the SC pairs that come with the E16 triggers make a peak at −1060 ns from the base, about
+50 ns wide, in runs where E16 triggers on the E88 trigger and in runs where it does not (there on top of a broader part from
+about −1300 to −800 ns); the gate holds the peak with three times the spread of the base on each side. Explicit window and record options take precedence, including options
 passed at session start when changing the kind between runs. Check the effective settings in the summary.
 
 ```bash
@@ -218,8 +230,8 @@ build/online-filter/bin/e88-sc-filter --kind b2tt-sc-win --input run000123.dat -
 
 - Windows, relative to:
   - the base of each predicted record of the time frame: `--window-b2tt LO,HI`, default [−2000, 500] ns. It holds the
-    SC pair of the gate ([−1500, −950] ns) and the E88 trigger (T1) when E16 triggers on it: in a run where it did, T1 came
-    452 ns before the base on average (rms 139 ns; 99% between −712 and −86 ns);
+    SC pair of the gate and the E88 trigger (T1) when E16 triggers on it: in runs where it did, with the drift fit, T1 came
+    857 ns before the base (68% between −883 and −835 ns), and the SC pairs of the trigger 1060 ns before it;
   - the time of each record without a prediction (warm-up, after a reset): `--window-record LO,HI`, default
     [−11000, 500] ns. A record comes 0.85 to 10.45 us after its trigger, so this window holds the trigger from the record
     time alone;

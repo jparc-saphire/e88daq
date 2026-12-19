@@ -74,6 +74,9 @@ void Usage() {
       "  --b2tt-reset-gap-s S    b2tt-sc: restart the calibration after a gap between records longer than S s (default 60; 0: never)\n"
       "  --b2tt-reset-per-spill  b2tt-sc: restart the calibration at every spill\n"
       "  --b2tt-trigger-type T   b2tt-sc: trigger type of the physics triggers (default 0)\n"
+      "  --b2tt-drift-blocks N   b2tt-sc: blocks of N records whose minima fit the drift of the edge (default 8 for b2tt-sc-qa\n"
+      "                          and b2tt-sc-win, 0 otherwise; 0: fixed slope)\n"
+      "  --b2tt-jump-ns NS       b2tt-sc: a step of the edge larger than NS restarts the drift fit (default 2000)\n"
       "  --trigger-segments LIST segments of the TRIG plane (module 0, layer 0) for --kind trigger, e.g. 0,1 (default: every mapped segment)\n"
       "  --sc-modules LIST       SC modules to use, e.g. 0,1 (default: every SC plane with two sides)\n"
       "  --marks FILE            marks of the kept time frames (default: OUTPUT.marks.tsv)\n"
@@ -171,6 +174,8 @@ int main(int argc, char** argv) {
     else if (a == "--b2tt-reset-gap-s") options.b2ttResetGapS = std::stod(value());
     else if (a == "--b2tt-reset-per-spill") options.b2ttResetPerSpill = true;
     else if (a == "--b2tt-trigger-type") options.b2ttTriggerType = std::stoi(value());
+    else if (a == "--b2tt-drift-blocks") options.b2ttDriftBlocks = std::stoi(value());
+    else if (a == "--b2tt-jump-ns") options.b2ttJumpNs = std::stod(value());
     else if (a == "--trigger-segments") {
       std::stringstream ss(value());
       for (std::string m; std::getline(ss, m, ',');) options.triggerSegments.push_back(std::stoi(m));

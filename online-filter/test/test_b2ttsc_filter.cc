@@ -3,6 +3,8 @@
 // ch 2s, down on ch 2s+1; MRPC segment s: up on ch 20+2s, down on ch 21+2s. Each time frame is one heartbeat frame; the B2TT
 // records (type 0x2b, version 2) are in the same frame. The E16 time stamp is the E88 time / 8 (slope 8 ns per tick), so a
 // record made `lag` ns after its trigger at T has r = lag, and with a lower edge of 0 the predicted base is T.
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -145,6 +147,41 @@ int main() {
     CHECK(r.readyAtStart && r.resets == 1 && r.predicted == 0 && !r.pass && !f.Ready());
     CHECK_EQ(f.Resets(), std::uint64_t{1});
   }
+  {  // Drift of the clock ratio: the fixed slope lags behind the edge, the fit through the block minima follows it.
+    // Triggers every 100 us at T = (8 + d) * x on the E88 clock; records made 0 to 4900 ns later (lag 0 every 50th).
+    auto worst = [&](int blocks, double step, std::uint64_t* jumps) {
+      e88filter::B2ttScFilter f;
+      auto c = Config();
+      c.records = 50;
+      c.resetGapNs = 0;
+      c.driftBlocks = blocks;
+      CHECK(f.Configure(def, map, c, error));
+      const double d = 8e-4;  // 1e-4 of the slope: 500 ns over the 5 ms of one window
+      double err = 0;
+      for (int k = 0; k < 600; ++k) {
+        const double x = 12500.0 * k;
+        const double trigger = (8 + d) * x + (k >= 300 ? step : 0);
+        const double t = trigger + 100.0 * ((k * 7919) % 50);
+        e88filter::B2ttRecordIn in;
+        in.frame = static_cast<std::uint32_t>(t / 524288.0);
+        in.count = static_cast<std::uint16_t>((t - in.frame * 524288.0) / 8);
+        in.timestamp = 1000 + static_cast<std::uint64_t>(x);
+        const auto p = f.Predict(in.frame, {in});
+        CHECK_EQ(p.records, 1);
+        const auto& rt = f.RecordTimes()[0];
+        // the edge is reached again 300 records after the start and after the step
+        if (rt.predicted && ((k >= 250 && k < 300) || k >= 550))
+          err = std::max(err, std::fabs(rt.baseNs + in.frame * 524288.0 - trigger));
+      }
+      if (jumps) *jumps = f.Jumps();
+      return err;
+    };
+    CHECK(worst(0, 0, nullptr) > 400);
+    CHECK(worst(4, 0, nullptr) < 16);
+    std::uint64_t jumps = 0;
+    CHECK(worst(4, 5000, &jumps) < 16);
+    CHECK_EQ(jumps, std::uint64_t{1});
+  }
   {  // Reset per spill.
     e88filter::B2ttScFilter f;
     auto c = Config();
@@ -266,14 +303,16 @@ int main() {
     process(Frame(400, {}, {{5000, 0}}), -1);
     // SC separation 30 is retained alongside the 10 ns decision pair.
     // Two MRPC edges share the same opposite edge at the inclusive boundary.
-    process(Frame(401, {{0, 3600}, {1, 3610}, {2, 5000}, {3, 5030},
+    process(Frame(401, {{0, 3900}, {1, 3910}, {2, 5000}, {3, 5030},
                         {20, 4000}, {20, 4015}, {21, 4016}, {22, 4020}}, {{5000, 0}}), 1);
-    process(Frame(402, {{0, 3600}, {1, 3611}}, {{5000, 0}}), -1);
+    process(Frame(402, {{0, 3900}, {1, 3911}}, {{5000, 0}}), -1);
     CHECK_EQ(run.Counts().b2ttPass, std::uint64_t{1});
     CHECK_EQ(run.Counts().prescaled, std::uint64_t{0});
     const auto summary = run.End();
     CHECK(!run.WriteFailed());
-    CHECK(summary.find("\"b2tt_sc_gate_ns\": [-1500, -950]") != std::string::npos);
+    CHECK(summary.find("\"b2tt_sc_gate_ns\": [-1150, -1000]") != std::string::npos);
+    CHECK(summary.find("\"b2tt_drift_blocks\": 8") != std::string::npos);
+    CHECK(summary.find("\"b2tt_records_kept\": 1") != std::string::npos);
     CHECK(summary.find("\"sc_storage_ns\": 30") != std::string::npos);
     std::ifstream in(timing, std::ios::binary | std::ios::ate);
     CHECK(in.tellg() == 16 + 3 * (16 + 40));
@@ -284,7 +323,7 @@ int main() {
     o.prescale = 1;
     CHECK(run.Begin(o, 20, marks, error));
     process(Frame(400, Cat(Cat(ScPair(0, 2000), MrpcPair(1, 2010)), {{6, 9000}}), {{5000, 0}}), 0);
-    process(Frame(401, Cat(ScPair(0, 3600), {{6, 9000}}), {{5000, 0}}), 0);
+    process(Frame(401, Cat(ScPair(0, 3900), {{6, 9000}}), {{5000, 0}}), 0);
     process(Frame(402, {}, {}), 0);
     CHECK_EQ(run.Counts().prescaled, std::uint64_t{3});
     CHECK_EQ(run.Counts().prunedFrames, std::uint64_t{0});

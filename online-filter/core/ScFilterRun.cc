@@ -63,13 +63,17 @@ bool ScFilterRun::Begin(const ScFilterOptions& options, std::uint64_t run, const
       fOptions.scMrpcLoNs = -5;
       fOptions.scMrpcHiNs = 20;
     }
-    if (!fOptions.haveB2ttGate) {
-      fOptions.haveB2ttGate = true;
-      fOptions.b2ttGateLoNs = -1500;
-      fOptions.b2ttGateHiNs = -950;
-    }
     if (fOptions.b2ttRecords <= 0) fOptions.b2ttRecords = 500;
+    if (fOptions.b2ttDriftBlocks < 0) fOptions.b2ttDriftBlocks = 8;
+    if (!fOptions.haveB2ttGate) {
+      // With the drift fit the SC pairs of the E16 triggers make a peak about 50 ns wide at -1060 ns from the base, and the
+      // base follows the edge within about 20 ns; with the fixed slope the base lags by up to a few hundred ns.
+      fOptions.haveB2ttGate = true;
+      fOptions.b2ttGateLoNs = fOptions.b2ttDriftBlocks > 0 ? -1150 : -1500;
+      fOptions.b2ttGateHiNs = fOptions.b2ttDriftBlocks > 0 ? -1000 : -950;
+    }
   }
+  if (fOptions.b2ttDriftBlocks < 0) fOptions.b2ttDriftBlocks = 0;
   if (win) {
     // First values of the windows; the final ones are for the analysis to decide.
     if (!fOptions.haveWinB2tt) {
@@ -249,6 +253,8 @@ bool ScFilterRun::BeginB2ttSc(const ScFilterOptions& options, std::uint64_t run,
   fB2ttConfig.scPairNs = fScMrpcConfig.scPairNs;
   fB2ttConfig.tdcLsbNs = fScMrpcConfig.tdcLsbNs;
   fB2ttConfig.b2ttDataType = fScMrpcConfig.b2ttDataType;
+  fB2ttConfig.driftBlocks = options.b2ttDriftBlocks;
+  fB2ttConfig.jumpNs = options.b2ttJumpNs;
   if (!fB2tt.Configure(fParams.detectors, fParams.channels, fB2ttConfig, error)) {
     error += " (slope, records and gate come from --b2tt-slope, --b2tt-records, --b2tt-sc-gate or b2tt_slope, b2tt_records, b2tt_sc of the settings)";
     return false;
@@ -471,6 +477,7 @@ bool ScFilterRun::Process(const std::uint8_t* data, std::size_t size) {
   }
   fMarks << '\n';
   ++fCounts.kept;
+  fCounts.b2ttRecordsKept += b.records;
   fCounts.bytesOut += fUsePruned ? fPruned.size() : size;
   return true;
 }
@@ -504,7 +511,12 @@ std::string ScFilterRun::End(const std::vector<std::pair<std::string, std::strin
        << ",\n  \"b2tt_trigger_type\": " << fB2ttConfig.triggerType << ",\n  \"b2tt_ready_frames\": " << c.b2ttReadyFrames
        << ",\n  \"b2tt_warmup_frames\": " << c.b2ttWarmupFrames << ",\n  \"b2tt_pass\": " << c.b2ttPass
        << ",\n  \"b2tt_trigger_records\": " << c.b2ttRecords << ",\n  \"b2tt_predicted\": " << c.b2ttPredicted
-       << ",\n  \"b2tt_coincidences\": " << c.b2ttCoincidences << ",\n  \"b2tt_resets\": " << fB2tt.Resets();
+       << ",\n  \"b2tt_coincidences\": " << c.b2ttCoincidences << ",\n  \"b2tt_resets\": " << fB2tt.Resets()
+       << ",\n  \"b2tt_drift_blocks\": " << fB2ttConfig.driftBlocks << ",\n  \"b2tt_jump_ns\": " << fB2ttConfig.jumpNs
+       << ",\n  \"b2tt_drift_ns_per_s\": " << fB2tt.Drift() * 1e9 / fB2ttConfig.slopeNsPerTick
+       << ",\n  \"b2tt_jumps\": " << fB2tt.Jumps() << ",\n  \"b2tt_records_kept\": " << c.b2ttRecordsKept
+       << ",\n  \"b2tt_records_kept_fraction\": "
+       << (c.b2ttRecords ? static_cast<double>(c.b2ttRecordsKept) / static_cast<double>(c.b2ttRecords) : 0.0);
   if (fOptions.kind == FilterKind::kScMrpc || fOptions.kind == FilterKind::kScMrpcPairs || IsB2tt(fOptions.kind))
     js << ",\n  \"sc_pair_window_ns\": " << fScMrpcConfig.scPairNs << ",\n  \"mrpc_pair_window_ns\": "
        << fScMrpcConfig.mrpcPairNs << ",\n  \"sc_mrpc_window_ns\": [" << fScMrpcConfig.coincidenceLoNs << ", "

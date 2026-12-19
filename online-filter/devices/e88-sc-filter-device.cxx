@@ -51,6 +51,8 @@ struct OptionKey {
   static constexpr const char* B2ttResetGap = "b2tt-reset-gap-s";
   static constexpr const char* B2ttResetPerSpill = "b2tt-reset-per-spill";
   static constexpr const char* B2ttTriggerType = "b2tt-trigger-type";
+  static constexpr const char* B2ttDriftBlocks = "b2tt-drift-blocks";
+  static constexpr const char* B2ttJump = "b2tt-jump-ns";
   static constexpr const char* WindowB2tt = "window-b2tt";
   static constexpr const char* WindowRecord = "window-record";
   static constexpr const char* WindowScMrpc = "window-sc-mrpc";
@@ -139,6 +141,8 @@ class ScFilterDevice : public fair::mq::Device {
     fOptions.b2ttResetGapS = std::stod(fConfig->GetProperty<std::string>(OptionKey::B2ttResetGap));
     fOptions.b2ttResetPerSpill = fConfig->GetProperty<bool>(OptionKey::B2ttResetPerSpill);
     fOptions.b2ttTriggerType = std::stoi(fConfig->GetProperty<std::string>(OptionKey::B2ttTriggerType));
+    fOptions.b2ttDriftBlocks = std::stoi(fConfig->GetProperty<std::string>(OptionKey::B2ttDriftBlocks));
+    fOptions.b2ttJumpNs = std::stod(fConfig->GetProperty<std::string>(OptionKey::B2ttJump));
     std::stringstream ts(fConfig->GetProperty<std::string>(OptionKey::TriggerSegments));
     for (std::string m; std::getline(ts, m, ',');)
       if (!m.empty()) fOptions.triggerSegments.push_back(std::stoi(m));
@@ -304,6 +308,8 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::B2ttResetGap, bpo::value<std::string>()->default_value("60"), "b2tt-sc: restart the calibration after a gap between records longer than this [s]; 0: never")
     (OptionKey::B2ttResetPerSpill, bpo::value<bool>()->default_value(false)->implicit_value(true), "b2tt-sc: restart the calibration at every spill")
     (OptionKey::B2ttTriggerType, bpo::value<std::string>()->default_value("0"), "b2tt-sc: trigger type of the physics triggers")
+    (OptionKey::B2ttDriftBlocks, bpo::value<std::string>()->default_value("-1"), "b2tt-sc: blocks of the drift fit of the edge (-1: 8 for b2tt-sc-qa and b2tt-sc-win, 0 otherwise; 0: fixed slope)")
+    (OptionKey::B2ttJump, bpo::value<std::string>()->default_value("2000"), "b2tt-sc: a step of the edge larger than this [ns] restarts the drift fit")
     (OptionKey::TriggerSegments, bpo::value<std::string>()->default_value(""),
      "Comma-separated segments of the TRIG plane for --kind trigger (default: every mapped segment)")
     (OptionKey::Param, bpo::value<std::string>()->default_value(""), "E88 parameter index (param_index v1)")
