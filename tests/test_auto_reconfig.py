@@ -107,6 +107,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_no_manual_notice(self):
         self.fake_job(None)
+        self.assertEqual(self.sessions.last_attempt, 0)
         send = Mock()
         discord.relay_notices(self.root, send)
         send.assert_not_called()
@@ -135,6 +136,27 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(result['mode']['enabled'] or result['mode']['reconfig'])
         self.assertTrue(self.advance(True)['disarmed'])
         self.sessions.run_job.assert_not_called()
+
+    def test_cancel_before_launch_allows_next_fresh_alarm(self):
+        recovery.publish(self.root, 'seu', self.now)
+        self.advance()
+        s = self.sessions
+        mode = s.change_sync(self.end, False, self.version, '')['mode']
+        self.assertEqual(s.last_attempt, 0)
+        self.version = s.change_sync(self.end, True, mode['version'], self.owner)['mode']['version']
+        recovery.publish(self.root, 'b2tt', time.time())
+        self.assertEqual(self.advance()['source'], 'b2tt')
+        s.run_job.assert_not_called()
+
+    def test_cooldown_after_automatic_launch(self):
+        self.fake_job('b2tt')
+        s = self.sessions
+        self.assertGreater(s.last_attempt, 0)
+        s.recovery = None
+        self.old['running'] = True
+        recovery.publish(self.root, 'seu', time.time())
+        with patch.object(m.time, 'monotonic', return_value=s.last_attempt + 599):
+            self.assertIn('Repeated alarm', self.advance()['error'])
 
     def test_reenable_ignores_alarm_while_off(self):
         mode = self.sessions.change_sync(self.end, False, self.version, '')['mode']

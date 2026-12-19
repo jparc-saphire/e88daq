@@ -450,7 +450,8 @@ An open controller reloads, waits for matching service names and device counts,
 initializes and follows E16 again. E16 STOPPED leaves E88 READY.
 No forced termination is used. A failed check, a stop exceeding three minutes,
 a reconfiguration exceeding ten minutes or another alarm within ten minutes
-of the attempt requires manual inspection. Check both DAQs and the session
+of launching the automatic board job requires manual inspection. Cancelling
+before the job is launched does not start this cooldown. Check both DAQs and the session
 report before taking over. A repeated alarm can leave E88 running.
 Check the session page and the `auto-reconfig-phase` entries in
 `sessions.jsonl` for the waiting step, run, trigger, END authorization and
