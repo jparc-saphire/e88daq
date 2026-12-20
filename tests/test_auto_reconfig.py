@@ -64,11 +64,13 @@ class RecoveryTests(unittest.TestCase):
             self.sessions.recovery = recovery.Recovery(self.old, 50, source, self.end)
         report = dict(result='READY', boards=dict(root=dict(ready=ready)), reconfig=dict(requests=[{}]))
         self.sessions.env['SESSION_RECONFIG_COMMAND'] = (
-            "mkdir {out}; echo '" + json.dumps(report) + "' > {out}/report.json")
+            "mkdir {out}; echo $E88_AUTO_RECONFIG > {out}/automatic; echo '" + json.dumps(report) + "' > {out}/report.json")
         with patch.object(m, 'busy_processes', return_value=[]), patch.object(m.threading, 'Thread') as thread:
             self.sessions.run_job('reconfig', automatic=bool(source))
             args = thread.call_args.kwargs['args']
         self.sessions._watch(*args)
+        out = Path(self.sessions.reconfig_state()['out'])
+        self.assertEqual((out / 'automatic').read_text().strip(), '1' if source else '0')
 
     def test_notices_in_order_and_retry(self):
         self.fake_job('b2tt')
@@ -356,6 +358,29 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.advance(True)['recovery'], 'restarting')
         self.sessions.start.assert_called_once_with(51, True, proposed=51, filter_only=True,
                                                     auto_sync=True, auto_reconfig=True, recovering=True)
+
+    def test_board_lock_progress_and_timeout(self):
+        self.stop()
+        self.advance(True)
+        s = self.sessions
+        s.recovery.job.pid = m.os.getpid()
+        row = dict(pid=m.os.getpid(), out=str(self.root), auto_notice='test')
+        path = s.job_files['reconfig']
+        path.write_text(json.dumps(row))
+        marker = self.root / 'waiting-for-board-lock'
+        marker.touch()
+        self.advance()
+        self.assertIn('board access lock', s.recovery.waiting)
+        marker.unlink()
+        self.advance()
+        self.assertIn('process exit', s.recovery.waiting)
+        row.update(ended=time.time(), returncode=2)
+        path.write_text(json.dumps(row))
+        (self.root / 'report.json').write_text(json.dumps(dict(result='FAIL_STOP', board_lock_timeout=True)))
+        self.assertTrue(self.advance()['disarmed'])
+        self.assertIn('lock still busy after 30 seconds', s.sync.status()['note'])
+        s.run_job.assert_called_once()
+        s.start.assert_not_called()
 
     def test_failed_board(self):
         self.stop()

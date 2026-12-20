@@ -58,8 +58,9 @@ run times) at a fixed period, keeps every reading, and serves counters for Prome
   whose RealTime increase disagrees with the host time is counted as a counter reset and not added, and so is an
   interval longer than `max_interval_seconds` (a fast channel can wrap in a few minutes).
 - Board access is serialized through an exclusive lock on the configured file: a reading is skipped while another
-  process holds it. Pass `--board-lock <same-file>` to `mznctl.py` and `run-control/daqctl.py`; both refuse before
-  board access when the lock is busy. daqctl releases it after preflight/preparation so the monitor can read during
+  process holds it. Pass `--board-lock <same-file>` to `mznctl.py` and `run-control/daqctl.py`; both require the
+  lock before board access. Manual commands fail immediately on contention. Automatic reconfiguration waits
+  up to 30 seconds for the lock. daqctl releases it after preflight/preparation so the monitor can read during
   the session. Session launchers must forward this option explicitly. Wrap direct vendor tools with
   `flock -n <same-file> <command> ...`; advisory locking cannot protect against unwrapped tools.
   The collector holds both BSD flock and POSIX record locks: Linux NFS clients translate flock to record locks,

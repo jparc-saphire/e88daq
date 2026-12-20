@@ -1,4 +1,6 @@
+import fcntl
 import importlib.util
+import os
 import json
 import pathlib
 import tempfile
@@ -85,6 +87,62 @@ class ReconfigTests(unittest.TestCase):
             rc = m.main(SETUP + ['reconfig', '--reader', '/fake/reader', '--out', d + '/r'] + self.TOOLS + list(extra))
             report = json.loads((pathlib.Path(d) / 'r' / 'report.json').read_text())
         return rc, writes, invoke.call_args_list, sleep.call_args_list, report
+
+    def test_auto_lock_wait(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, E88_AUTO_RECONFIG='1'):
+            lock = pathlib.Path(d) / 'board.lock'
+            out = pathlib.Path(d) / 'out'
+            marker = out / 'waiting-for-board-lock'
+            with lock.open('a+') as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                def release(seconds):
+                    self.assertEqual(seconds, 0.5)
+                    self.assertTrue(marker.exists())
+                    inspect.assert_not_called()
+                    fcntl.flock(held, fcntl.LOCK_UN)
+                def check_lock(*args):
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return {'ready': True, 'linked': True}
+                def configure(*args):
+                    args[7]['stuck'] = []
+                    return []
+                with patch.object(m.time, 'sleep', side_effect=release) as sleep, \
+                        patch.object(m, 'inspect', side_effect=check_lock) as inspect, \
+                        patch.object(m, 'read', return_value=0), \
+                        patch.object(m, 'reconfigure', side_effect=configure) as reconfigure:
+                    rc = m.main(SETUP + ['reconfig', '--reader', 'unused', '--out', str(out),
+                                    '--board-lock', str(lock)] + self.TOOLS)
+                self.assertEqual(rc, 0)
+                sleep.assert_called_once_with(0.5)
+                reconfigure.assert_called_once()
+                self.assertFalse(marker.exists())
+                self.assertEqual(json.loads((out / 'report.json').read_text())['board_lock_retries'], 1)
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_lock_timeout_and_manual_refusal(self):
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic), tempfile.TemporaryDirectory() as d, \
+                    patch.dict(os.environ, E88_AUTO_RECONFIG=str(int(automatic))):
+                lock = pathlib.Path(d) / 'board.lock'
+                out = pathlib.Path(d) / 'out'
+                clock = [0.0]
+                def advance(seconds):
+                    clock[0] += seconds
+                    self.assertLessEqual(clock[0], 30)
+                with lock.open('a+') as held, patch.object(m.time, 'sleep', side_effect=advance), \
+                        patch.object(m.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(m, 'inspect') as inspect, patch.object(m, 'reconfigure') as reconfigure:
+                    fcntl.flock(held, fcntl.LOCK_EX)
+                    rc = m.main(SETUP + ['reconfig', '--reader', 'unused', '--out', str(out),
+                                         '--board-lock', str(lock)] + self.TOOLS)
+                    self.assertEqual(rc, 2)
+                    inspect.assert_not_called()
+                    reconfigure.assert_not_called()
+                report = json.loads((out / 'report.json').read_text())
+                self.assertEqual(bool(report.get('board_lock_timeout')), automatic)
+                self.assertEqual(clock[0], 30 if automatic else 0)
+                self.assertFalse((out / 'waiting-for-board-lock').exists())
 
     def test_order_and_prepare(self):
         # before: 3 boards; after root: 3; after all: 3; final inspection: hrtdc not ready, then ready after initialize

@@ -394,9 +394,13 @@ class Sessions:
                                   'not_ready': [name for name, b in boards.items() if not b.get('ready')],
                                   'boards': len(boards)}
                 if kind == 'reconfig':
+                    if r.get('board_lock_timeout'):
+                        info['report']['board_lock_timeout'] = True
                     info['report']['requests'] = len((r.get('reconfig') or {}).get('requests') or [])
                     info['report']['stuck'] = (r.get('reconfig') or {}).get('stuck') or []
                 path.write_text(json.dumps(info))
+        if alive and kind == 'reconfig' and info.get('auto_notice'):
+            info['waiting_for_lock'] = (Path(info['out']) / 'waiting-for-board-lock').is_file()
         info['running'] = alive
         return info
 
@@ -478,7 +482,8 @@ class Sessions:
             command = self.job_command(kind).replace('{out}', shlex.quote(str(out)))
             log = open(self.base / f'{out.name}.log', 'w')
             proc = subprocess.Popen(['bash', '-c', command], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
-                                    start_new_session=True, env={**os.environ, **self.env})
+                                    start_new_session=True, env={**os.environ, **self.env,
+                                        'E88_AUTO_RECONFIG': '1' if automatic and kind == 'reconfig' else '0'})
             info = {'pid': proc.pid, 'out': str(out), 'log': log.name, 'command': command, 'started': time.time(),
                     'ended': None}
             if automatic and kind == 'reconfig' and self.recovery:

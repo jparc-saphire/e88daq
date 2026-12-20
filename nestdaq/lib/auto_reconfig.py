@@ -133,7 +133,13 @@ class Recovery:
         if job.get('running') or 'returncode' not in job:
             if not job.get('running'):
                 self.waiting = 'AMANEQ reconfiguration exit code'
+            elif job.get('waiting_for_lock'):
+                self.waiting = 'AMANEQ board access lock (up to 30 seconds)'
+            else:
+                self.waiting = 'AMANEQ reconfiguration process exit'
             return 'reconfiguring'
+        if (job.get('report') or {}).get('board_lock_timeout'):
+            raise ValueError('AMANEQ board access lock still busy after 30 seconds')
         if not board_job_ready(job):
             raise ValueError('AMANEQ reconfiguration did not reach READY')
         number = sessions.next_run_number()

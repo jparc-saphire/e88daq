@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -247,6 +248,37 @@ def capture_outcome(out, data_file, webctl, no_file=False):
     return info
 
 
+def acquire_board_lock(access, args, out, result):
+    """Retry acquisition only. Never replay board commands or bypass the lock."""
+    automatic = args.action == 'reconfig' and os.environ.get('E88_AUTO_RECONFIG') == '1'
+    deadline = time.monotonic() + 30
+    marker = out / 'waiting-for-board-lock'
+    retries = 0
+    try:
+        while True:
+            try:
+                access.enter_context(mznctl.board_access_lock(args.board_lock))
+                return
+            except mznctl.BoardLockBusy:
+                if not automatic:
+                    raise
+                if not retries:
+                    marker.touch()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.5, remaining))
+                if time.monotonic() >= deadline:
+                    break
+                retries += 1
+        result['board_lock_timeout'] = True
+        raise mznctl.BoardLockBusy('AMANEQ board access lock still busy after 30 seconds')
+    finally:
+        if automatic:
+            result['board_lock_retries'] = retries
+            marker.unlink(missing_ok=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('action', choices=['status', 'prepare', 'reconfig', 'run'])
@@ -388,7 +420,7 @@ def main(argv=None):
             warning = 'no side-output filter: only the full run file is written (add --prescale-filter N, or --sc-filter-prescale N)'
             result.setdefault('warnings', []).append(warning)
             print('#W: ' + warning, file=sys.stderr)
-        access.enter_context(mznctl.board_access_lock(args.board_lock))
+        acquire_board_lock(access, args, out, result)
         if args.action == 'reconfig':
             # Every board must answer, and the root HBF be off (no run), before the first request: a board whose bus
             # controller is stuck cannot take one, and a reconfiguration during a run would cut it.
