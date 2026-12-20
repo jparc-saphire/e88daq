@@ -88,15 +88,14 @@ class ForceEndTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('gjs'), 'requires GJS')
     def test_controller(self):
         page = (server.ROOT / 'nestdaq/webctl/daq-webctl.html').read_text()
-        script = page[page.index('const forceBox'):page.index('let syncClient')]
+        script = page[page.index('const forceBox'):page.index('const syncBox')]
         subprocess.run(['gjs', '-c', """
 const elements = {}, document = {
     getElementById: id => elements[id] || (elements[id] = {dataset:{command:'END'}, classList:{toggle(){}}}),
     querySelectorAll: () => [endButton]
 };
-let endPressed = false, syncClient = {}, syncBox = {}, confirmed = false, normal = 0, posts = 0;
+let endPressed = false, syncMode = {}, syncBox = {}, confirmed = false, normal = 0, posts = 0;
 function TransitionMode() { return {allowed:[], text:''}; }
-function DisableSync() { syncClient = null; }
 function PressTransition() { normal++; }
 function confirm() { return confirmed; }
 const URLSearchParams = class { constructor(data) { this.id = data.end_id; } };
@@ -116,7 +115,7 @@ async function test() {
     forceBox.onchange();
     check(!endButton.disabled);
     await EndSession(endButton);
-    check(!posts && !forceBox.checked && syncClient);
+    check(!posts && !forceBox.checked && syncMode);
     confirmed = true;
     forceBox.checked = true;
     ObserveSession({end_id:'later'});
@@ -125,7 +124,7 @@ async function test() {
     ObserveSession({end_id:'first'});
     await EndSession(endButton);
     await EndSession(endButton);
-    check(posts === 1 && endPressed && !syncClient && endButton.disabled);
+    check(posts === 1 && endPressed && !syncMode && endButton.disabled);
 }
 const loop = imports.mainloop;
 test().then(() => loop.quit('test'), e => {logError(e); imports.system.exit(1);});

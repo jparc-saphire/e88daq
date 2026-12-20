@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small web page that starts a browser-controlled DAQ session (daqctl.py run --webctl).
+"""Small web page that starts a DAQ session with optional server-side E16 tracking (daqctl.py run --webctl).
 
 Serve it on the loopback address behind the same password-protected proxy as daq-webctl.
 The page shows whether a session is running, the result of the last one, and a form to
@@ -51,6 +51,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'nestdaq/lib'))
+import server_sync  # noqa: E402
 import auto_reconfig  # noqa: E402
 from auto_reconfig import private_directory  # noqa: E402
 import redis_lite  # noqa: E402
@@ -324,6 +325,7 @@ class SyncMode:
 class Sessions:
     def __init__(self, env, config_path):
         self.env, self.config_path = env, config_path
+        self.driver = None
         self.sync = SyncMode(AutoSync(env.get('E16_STATUS_FILE'), env))
         self.base = Path(env['SESSION_OUT_BASE'])
         self.data = Path(env['SESSION_DATA_DIR'])
@@ -547,7 +549,8 @@ class Sessions:
                                 bool(p.get('running')), p.get('pid'), p.get('ended'),
                                 bool(r.get('running')), r.get('pid'), r.get('ended'),
                                 getattr(self.recovery, 'waiting', None), self.sync.status()['version']])
-        return {'signature': signature, 'next_run_number': self.next_run_number()}
+        return {'signature': signature, 'next_run_number': self.next_run_number(),
+                'sync_note': self.sync.status()['note']}
 
     def previous_filter_settings(self):
         """The filter settings last set from the page in any session, as 'KIND:N', or None when none was set (or the
@@ -607,6 +610,10 @@ class Sessions:
                     'auto_sync': auto_sync, 'auto_reconfig': auto_reconfig,
                     'filter_only': filter_only, 'filter_settings': 'b2tt-sc-qa:100' if filter_only else settings}
             self.current.write_text(json.dumps(info))
+            if auto_sync:
+                token = secrets.token_hex(16)
+                self.sync.change(True, self.sync.version, token)
+                self.start_driver(info, token)
             threading.Thread(target=self._watch, args=(self.proc, log, self.current), daemon=True).start()
             with open(self.base / 'sessions.jsonl', 'a') as f:
                 f.write(json.dumps({k: info[k] for k in ('run_number', 'out', 'started', 'command', 'no_file', 'filter_only')}) + '\n')
@@ -681,7 +688,7 @@ class Sessions:
                     plan.handoff = True
                 phase = self.step_recovery(plan)
                 return {'recovery': phase, 'source': plan.source, 'run': plan.run,
-                        'end_authorized': plan.handoff, 'reload_key': plan.reload_key}
+                        'end_authorized': plan.handoff}
             except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
                 self.fail_recovery('Auto reconfig failed: ' + str(exc))
                 return {'disarmed': True, 'mode': self.sync.status(), 'error': str(exc)}
@@ -695,25 +702,22 @@ class Sessions:
         with (self.base / 'sessions.jsonl').open('a') as log:
             log.write(json.dumps(event) + '\n')
 
-    def resume_stop(self, end_id, version, key, token):
-        """Exchange the previous owner's single-use key without restarting the deadline."""
+    def start_driver(self, state, token):
+        self.driver = server_sync.Driver(self, state['out'], token, self.sync.version,
+                                         self.sync.resume, self.sync.devices)
+        threading.Thread(target=self.driver.run, daemon=True).start()
+
+    def manual_command(self, end_id, version, command):
         with self.lock:
-            self.expire_recovery()
-            plan = self.recovery
-            if (not plan or plan.handoff or plan.end_id != end_id or not key
-                    or not re.fullmatch('[0-9a-f]{32}', key) or not secrets.compare_digest(key, plan.reload_key)
-                    or not re.fullmatch('[0-9a-f]{32}', token)):
-                raise ValueError('Recovery changed')
-            with self.sync.lock:
-                if version != self.sync.version or not self.sync.token or not self.sync.reconfig:
-                    raise ValueError('Controller changed')
-                self.sync.token = token
-                self.sync.version = secrets.token_hex(16)
-                self.sync.seen = time.monotonic()
-                plan.reload_key = secrets.token_hex(16)
-                mode = self.sync._status()
-            self.record_phase(plan, 'controller reloaded')
-            return {'mode': mode, 'changed': True, 'devices': plan.devices, 'reload_key': plan.reload_key}
+            if (not self.driver or not end_id or self.driver.end_id != end_id
+                    or not version or self.sync.version != version):
+                raise ValueError('Controller changed. Check shared status.')
+            try:
+                self.driver.dispatch(command, manual=True)
+            except OSError:
+                self.fail_recovery('Manual command delivery uncertain')
+                raise
+            return {'mode': self.sync.status(), 'changed': True}
 
     def change_sync(self, end_id, enable, version, token):
         with self.lock:
@@ -733,6 +737,7 @@ class Sessions:
                 self.monitor.pause()
             if enable and result['changed']:
                 self.armed_at = time.time()
+                self.start_driver(state, token)
             return result
 
     def force_end(self, candidate):
@@ -965,6 +970,8 @@ SCRIPT = '''<script>
     fetch('page-state.json', {cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
       if (!j) return;
       if (j.signature !== signature) { location.reload(); return; }
+      var note = document.getElementById('server-sync-note');
+      if (note) note.textContent = j.sync_note;
       if (!input) return;
       if (!edited) { input.value = j.next_run_number; proposed.value = j.next_run_number; hint.textContent = ''; }
       else if (String(j.next_run_number) !== input.value) hint.textContent = 'Latest proposal: ' + j.next_run_number;
@@ -993,6 +1000,8 @@ def render_page(sessions, message=''):
         parts.append(f'<div class="box bad">{esc(message)}</div>')
     refresh = ''
     mode = sessions.sync.status()
+    if mode['enabled'] and not sessions.recovery:
+        parts.append(f'<div class="box">Auto sync ON (server) &mdash; <span id="server-sync-note">{esc(mode["note"])}</span></div>')
     if not mode['enabled'] and mode['note']:
         parts.append(f'<div class="box bad">{esc(mode["note"])}</div>')
     plan = sessions.recovery
@@ -1080,10 +1089,10 @@ says "prepare required"). Boards that are READY are not touched.</span>{done}</f
 <span class="muted">Monitoring only. No main file or filter output.</span></label>
 </fieldset>
 <fieldset><legend>Automation</legend>
-<label><input type="checkbox" id="start-sync" name="auto_sync" value="1" autocomplete="off"> Auto sync mode (E16)</label>
+<label><input type="checkbox" id="start-sync" name="auto_sync" value="1" autocomplete="off"> Auto sync mode (E16) &mdash; stays on when the browser closes</label>
 <div style="margin-left:1.5em"><label><input type="checkbox" id="start-reconfig" name="auto_reconfig" value="1"
  data-available="{'yes' if available else 'no'}" autocomplete="off" disabled> Auto reconfig (AMANEQ)</label>
-<div class="muted">{'SEU or B2TT stall: stop, reconfigure all AMANEQ boards and resume with E16. Keep the controller open.' if available else 'Alarm input or reconfiguration command not configured.'}</div></div>
+<div class="muted">{'SEU or B2TT stall: stop, reconfigure all AMANEQ boards and resume with E16. The server follows E16, even with the controller closed.' if available else 'Alarm input or reconfiguration command not configured.'}</div></div>
 </fieldset>
 <button type="submit">Start session</button></form>''')
         if sessions.reconfig_command():
@@ -1195,36 +1204,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(409, json.dumps({'error': str(exc)}), 'application/json')
             return self.send(202, json.dumps({'ending': True}), 'application/json')
         if path == '/auto-sync':
-            started = time.monotonic()
-            action = form.get('action', ['poll'])[0]
-            token = form.get('token', [''])[0]
+            action = form.get('action', [''])[0]
             version = form.get('version', [''])[0]
-            if action == 'resume-stop':
-                try:
-                    result = self.sessions.resume_stop(form.get('end_id', [''])[0], version,
-                                                       form.get('reload_key', [''])[0], token)
-                except ValueError as exc:
-                    return self.send(409, json.dumps({'error': str(exc)}), 'application/json')
-                return self.send(200, json.dumps(result), 'application/json')
-            if action in ('on', 'off'):
-                try:
-                    result = self.sessions.change_sync(form.get('end_id', [''])[0], action == 'on',
-                                                       version, token)
-                except (ValueError, OSError) as exc:
-                    return self.send(409, json.dumps({'error': str(exc)}), 'application/json')
-                return self.send(200, json.dumps(result), 'application/json')
-            result = self.sessions.sync.poll(token, version, form.get('note', [''])[0])
-            if action == 'track' and not result.get('disarmed'):
-                result = self.sessions.advance_recovery(token, version, form.get('run', [''])[0],
-                                                        form.get('end_ready', [''])[0] == '1', result,
-                                                        form.get('devices', [''])[0], form.get('stop_step', [''])[0])
-            elapsed_ms = (time.monotonic() - started) * 1000
-            if elapsed_ms >= 500:
-                poll_id = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('poll', [''])[0]
-                self.log_message('Slow E16 status poll %.0f ms poll=%s', elapsed_ms,
-                                 poll_id if re.fullmatch('[0-9]{1,16}', poll_id) else '-')
-            return self.send(200, json.dumps(result), 'application/json',
-                             headers=[('Server-Timing', f'e16;dur={elapsed_ms:.1f}')])
+            end_id = form.get('end_id', [''])[0]
+            try:
+                if action == 'manual':
+                    result = self.sessions.manual_command(end_id, version, form.get('command', [''])[0])
+                elif action in ('on', 'off'):
+                    result = self.sessions.change_sync(end_id, action == 'on', version, secrets.token_hex(16))
+                else:
+                    raise ValueError('Refresh the controller. The server now follows E16.')
+            except (ValueError, OSError) as exc:
+                return self.send(409, json.dumps({'error': str(exc)}), 'application/json')
+            return self.send(200, json.dumps(result), 'application/json')
         if path == '/run-comment':
             try:
                 result = self.sessions.set_comment(form.get('comment', [''])[0])

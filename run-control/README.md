@@ -341,64 +341,36 @@ refresh a JSON snapshot such as `{"state":"STOPPED","run":42}` every second,
 including while idle. Only STOPPED and RUNNING are accepted. Never refresh
 the timestamp of a stale upstream sample. Without this setting sync is unavailable.
 
-The checkbox is shared across controller pages for the same session, including
-other browsers. The session server sends the setting through recording.json
-every two seconds when pages poll normally. During a failed read the checkbox
-is indeterminate. Only the page that enabled tracking polls E16 and issues
-automatic commands. Other pages show the shared setting and the controlling
-page's last message. Any page can turn it off. A stale change cannot disable
-a newer owner. Enabling on two pages at once grants control to only one.
+The session server owns E16 polling and transition decisions. Select **Auto sync mode
+(E16)** under Recording mode or enable it on the controller. Complete initial
+device and task initialization manually on an ordinary session. Closing, reloading,
+or suspending every tab leaves tracking on. Any controller for the current
+session can switch it off. OFF cancels further automatic steps and leaves a
+running DAQ running. A command already sent can finish. Restarting the session
+server clears automation. Check both DAQs before turning it back on.
 
-Keep the controlling page open, select all devices and enable auto increment.
-Check Auto sync mode even before E88 is READY. Complete setup manually.
-If E16 is already RUNNING when E88 reaches READY, the controller confirms
-both observations and starts E88. If both are running it adopts the current
-E88 run without another RUN. Arming while E16 is idle leaves an unrelated
-manual E88 run alone until E16 runs.
+Pages read the shared mode and progress from `recording.json`. Manual transitions
+while enabled go through the same server worker, target all devices, and use
+automatic run-number increment. For individual devices or escape commands,
+switch tracking off first. A manual STOP waits for the next E16 run.
 
-E16 STOP stops the tracked E88 run and leaves the checkbox on. The page
-polls once a second and waits for READY and the next E16 run. A higher
-run number with a changed start time also detects a missed STOP. The two
-fields may arrive separately. A STOP during startup survives until E88
-reports RUNNING. A pending command is never resent. Check a transition
-that takes more than 90 seconds.
+The worker connects to the configured local daq-webctl WebSocket, using the
+same RUN and STOP hooks as the controller. It checks the launcher inventory
+(`timeframe/controller-devices.json`), session ID, device states, run numbers
+and fresh E16 samples before automatic transitions. It polls about once a
+second. A stable pair of observations is required to join an existing run
+or start a new one. E16 STOP or a new run number with a changed start time
+ends a tracked E88 run. With no start time the run number identifies a rollover.
+An unavailable E16 source pauses decisions. A sent command is never retried
+by the worker. Check `sync-transition` entries in `sessions.jsonl` and device
+states for acknowledgements. A transition exceeding three minutes disarms
+tracking. The two automation checkboxes default to off. **Auto reconfig
+(AMANEQ)** follows the Auto sync switch when selected for this session.
 
-Invalid or stale input, another controller holding the lease, or an
-unavailable controller suspends commands. The checked page continues
-polling. After an error, a polling gap of at least five seconds or a
-lease change, it requires two matching samples less than five seconds
-apart with the same owner and a new E88 summary between them. It checks
-the next E88 number when READY and the latest number when RUNNING.
-The second observation can trigger the transition needed now. The page
-does not replay intermediate runs. A recent timeout gets one immediate
-retry. A closed controller WebSocket requires reloading the page.
-Timeout details show the attempt, browser request stage, elapsed time, last valid
-sample age and page visibility. Match the poll timestamp to the session server
-access log. The Server-Timing header measures the E16 lookup, including lock
-wait. Lookups taking at least 500 ms also generate a slow poll log entry.
-An unanswered request alone cannot identify the source of the delay.
-E88 keeps its own run numbering. Manual setup and transitions on the
-controlling page leave the checkbox on. A manual STOP there waits for the next
-E16 run. Uncheck before taking independent manual control from another page.
-Closing an observer has no effect. Closing or reloading the controlling page
-normally requests disarming without sending STOP. During automatic recovery,
-after STOP is sent and before END authorization, a reload of the same tab can
-resume the remaining steps. The tab exchanges a single-use key from session
-storage for control. The previous owner loses control, and the original
-three-minute deadline still applies. Keep the tab open. Closing it during
-this interval can leave recovery waiting until timeout. To cancel, explicitly
-switch Auto sync off. If tab storage is blocked, leaving requests disarming.
-After automatic END the
-session server owns recovery until the next session starts. Use the session
-page to cancel remaining steps during this interval. If the page disappears without
-delivering that request, the other pages show a warning after five seconds
-without a poll. They never take over automatically. Uncheck, verify E88,
-then enable tracking on the desired page. Both options default to off on Start session.
-Under Recording mode select **Auto sync mode (E16)** to arm the first
-controller page opened for this session. Complete the initial setup manually.
-The optional **Auto reconfig (AMANEQ)** setting follows the controller switch
-in both directions for this session. Switching off cancels remaining steps.
-A command already issued, including a board job, can still finish.
+Deploy the launcher, server, library and controller together while idle.
+For the optional loopback test set `E88_WEBCTL_TEST_PREFIX` to the development
+NestDAQ prefix and run `python3 -m unittest discover -s tests -p test_server_sync.py`.
+It uses its own Redis, test device states and daq-webctl without hardware hooks.
 
 #### Alarm recovery
 
@@ -446,10 +418,8 @@ Keep the session server reachable through the same proxy while webctl is down.
   entries in the same generation. A frozen monitor alone cannot trigger it.
 
 Only fresh events (at most 30 seconds old) during a tracked run after arming
-qualify. Keep the controller open. It requests STOP, RESET TASK, RESET DEVICE
-and END in order. At IDLE the controller must receive authorization from
-the session server before sending END. The server then waits for process
-exit and continues even if the browser disconnects. Recovery requires clean
+qualify. The server requests STOP, RESET TASK, RESET DEVICE and END in order,
+authorizes END only at IDLE, then waits for process exit. Recovery requires clean
 hooks, file drain and session report,
 HBF off, and a successful reconfiguration with all boards READY. It starts a
 new session with the next local run number and the same recording mode.
@@ -457,9 +427,9 @@ Only on automatic recovery, the launcher restores the same saved comment
 as **LATEST** and verifies it in the new Redis before devices start. A saved
 empty comment stays empty. No history leaves the new session unchanged.
 The automatic copy adds no history entry. Unsaved edits are excluded.
-If the controller was closed, open it again for initialization and RUN.
-An open controller reloads, waits for matching service names and device counts,
-initializes and follows E16 again. E16 STOPPED leaves E88 READY.
+The server checks that the replacement session has the original service names
+and device counts, initializes the devices and tasks, and follows E16 without
+a browser. Open tabs reload for display only. E16 STOPPED leaves E88 READY.
 No forced termination is used. A failed check, a stop exceeding three minutes,
 a reconfiguration exceeding ten minutes or another alarm within ten minutes
 of launching the automatic board job requires manual inspection. Cancelling
@@ -467,7 +437,7 @@ before the job is launched does not start this cooldown. Check both DAQs and the
 report before taking over. A repeated alarm can leave E88 running.
 Check the session page and the `auto-reconfig-phase` entries in
 `sessions.jsonl` for the waiting step, run, trigger, END authorization and
-age of the last controller poll. A long gap after END is expected.
+age of the last server poll. A long gap after END is expected.
 Restarting the session server discards an in-progress recovery.
 
 For direct Redis reads, unset `E16_STATUS_FILE` and set `E16_SOURCE=redis`.
@@ -486,7 +456,7 @@ It reads the same device's `metrics:state-id` and `metrics:start_time`
 before and after GET of `run_info:latest_run_number`. Only READY (11)
 and RUNNING (12) are mapped to STOPPED and RUNNING. Both run number
 and start time must change on entry to RUNNING. Other states or inconsistent
-reads disarm tracking. Verify the actual ordering before using automatic control.
+reads suspend tracking until a valid pair is confirmed. Verify the actual ordering before using automatic control.
 
 If socket metrics stop in READY, the sender can opt into
 `E16_READY_CLOCK=observation` after verifying the state mapping.
