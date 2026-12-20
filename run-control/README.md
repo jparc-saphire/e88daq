@@ -306,7 +306,12 @@ A revoked webhook must be replaced before delivery can resume.
 ### Sharing board access with the scaler monitor
 
 Pass `--board-lock <file>` to daqctl when the mezzanine scaler collector is enabled, using its configured lock path.
-The lock covers board inspection, mezzanine surveys and preparation; a busy lock fails before board access.
+The lock covers board inspection, mezzanine surveys and preparation. Manual commands fail immediately if it is busy.
+For automatic reconfiguration the session server sets `E88_AUTO_RECONFIG=1` on the job. Forward this environment
+variable through any wrapper. Before any board access, daqctl retries a busy lock every half second for up to
+30 seconds. The controller and session page show the wait. Expiry stops recovery and requires manual inspection.
+Only acquisition is retried. Board commands are issued once. The job report records `board_lock_retries` and,
+on timeout, `board_lock_timeout`.
 It is released before the DAQ session starts. Pass the same option to mznctl and use `flock -n <file>` around vendor
 utilities. Existing session launchers must be configured to pass the option before enabling concurrent monitoring.
 

@@ -38,6 +38,10 @@ class MznError(RuntimeError):
     pass
 
 
+class BoardLockBusy(MznError):
+    pass
+
+
 @contextlib.contextmanager
 def board_access_lock(path):
     """Fail before board access if another cooperating tool owns this lock.
@@ -52,7 +56,7 @@ def board_access_lock(path):
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise MznError('board access lock is busy: ' + str(path))
+            raise BoardLockBusy('board access lock is busy: ' + str(path))
         yield
 
 

@@ -1005,7 +1005,7 @@
                     stopProgress = null;
                     ChangeSync(true, false, saved);
                 }
-                if (syncClient && syncClient.sentEnd)
+                if (!syncClient || syncClient.sentEnd)
                     syncNote.textContent = 'Auto reconfig / server waiting for ' + info.recovery_wait;
                 return;
             }
