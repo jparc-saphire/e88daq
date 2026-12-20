@@ -4,7 +4,6 @@ import math
 import urllib.request
 import os
 from pathlib import Path
-import secrets
 import stat
 import tempfile
 import time
@@ -84,7 +83,6 @@ class Recovery:
         self.run = run
         self.source = source
         self.end_id = end_id
-        self.reload_key = secrets.token_hex(16)
         self.deadline = time.monotonic() + 180
         self.job = None
         self.handoff = False

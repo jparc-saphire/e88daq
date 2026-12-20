@@ -315,7 +315,7 @@
                     <label class="label-normal"><input type="checkbox" id="wait-ready" onchange="redis_set_checkbox_status('wait-ready')" checked/> Wait Ready </label>
                 </div>
 
-                <label><input type="checkbox" id="auto-sync" autocomplete="off" disabled/> Auto sync mode (E16)</label>
+                <label><input type="checkbox" id="auto-sync" autocomplete="off" disabled/> Auto sync mode (E16) &mdash; server controlled</label>
                 <span id="reconfig-note" role="status"></span>
                 <span id="sync-note" role="status">Checking shared status...</span>
                 <div id="transition-note"></div>
@@ -521,7 +521,6 @@
         function UpdateSummaryTable(arg) {
             const services = arg.services;
             lastServices = services;
-            summaryTime = Date.now();
             UpdateRecording();
             while(stateSummaryTable.rows.length > 1) stateSummaryTable.deleteRow(-1);
             services.forEach(obj => {
@@ -902,7 +901,7 @@
             if (!pageSession && info && info.end_id) pageSession = info.end_id;
             const current = info && pageSession && info.end_id === pageSession;
             if (current && info.ending) {
-                if (syncClient) DisableSync('Session ending');
+                syncMode = null;
                 forcePending = endPressed = true;
                 forceStatus.textContent = 'Force requested. Waiting for session cleanup.';
             }
@@ -919,7 +918,7 @@
             UpdateTransitionButtons();
             if (!confirm('Force end the entire session, including unselected devices? ' +
                          'This interrupts any active run and may leave incomplete files.')) return;
-            if (syncClient) DisableSync('Force end');
+            syncMode = null;
             forcePending = true;
             forceStatus.textContent = 'Requesting session cleanup…';
             UpdateTransitionButtons();
@@ -956,432 +955,91 @@
             return mode;
         }
 
-        let syncClient = null, summaryTime = 0;
         const syncBox = document.getElementById('auto-sync');
         const syncNote = document.getElementById('sync-note');
+        let syncMode = null, syncEpoch = 0, syncChanging = false, reloadRequested = false;
 
-        let syncMode = null, syncEpoch = 0, syncChanging = false;
-
-        const stopStorage = 'daq.webctl.stop';
-        function ReadStopProgress() {
-            try {
-                const raw = sessionStorage.getItem(stopStorage);
-                if (!raw) return null;
-                sessionStorage.removeItem(stopStorage);
-                if (performance.getEntriesByType('navigation')[0].type !== 'reload') return null;
-                const saved = JSON.parse(raw);
-                if ([1, 2, 3].includes(saved.index) && saved.deadline > Date.now()) return saved;
-            } catch (_) { /* No tab storage or navigation timing available. */ }
-            return null;
-        }
-        let stopProgress = ReadStopProgress();
-        let reloadRequested = false;
         function ObserveSync(info) {
-            // A disconnected tab may have lost its local owner during recovery.
-            // Only the replacement page may claim the pending server mode.
+            // Reload for display only. The server drives the replacement session.
             if (info && pageSession && info.end_id && info.end_id !== pageSession &&
                 info.session_running && info.controller_up && !info.ending &&
-                info.sync && info.sync.enabled && info.sync.reconfig && info.sync.resume && info.sync.pending) {
-                if (!reloadRequested) {
-                    reloadRequested = true;
-                    syncClient = null;
-                    location.reload();
-                }
-                return;
-            }
-            if (info && info.end_id !== pageSession && syncClient && syncClient.recovering) {
-                if (!info.session_running && !info.recovering) {
-                    syncClient = null;
-                    location.href = 'session/';
-                }
-                return;
-            }
-            if (info && info.recovering && info.end_id === pageSession) {
-                ShowSync(info.sync);
-                if (stopProgress && !syncClient && !forcePending && !info.ending &&
-                    info.sync.enabled && info.sync.reconfig && stopProgress.end === pageSession &&
-                    stopProgress.version === info.sync.version) {
-                    const saved = stopProgress;
-                    stopProgress = null;
-                    ChangeSync(true, false, saved);
-                }
-                if (!syncClient || syncClient.sentEnd)
-                    syncNote.textContent = 'Auto reconfig / server waiting for ' + info.recovery_wait;
-                return;
-            }
-            if (info && (info.session_running === false || info.end_id !== pageSession || info.ending)) {
-                syncClient = null;
-                syncMode = null;
+                info.sync && info.sync.enabled && info.sync.reconfig && info.sync.resume && !reloadRequested) {
+                reloadRequested = true;
+                location.reload();
             }
             if (!info || !pageSession || info.end_id !== pageSession || !info.sync || info.ending) {
-                syncBox.disabled = true;
-                syncBox.indeterminate = true;
-                if (!syncClient) syncNote.textContent = 'Shared status unavailable';
+                syncMode = null;
+                syncBox.disabled = syncBox.indeterminate = true;
+                syncNote.textContent = 'Shared status unavailable';
                 return;
             }
             ShowSync(info.sync);
-            if (info.sync.pending && !forcePending && !syncChanging) ChangeSync(true);
+            if (info.recovering)
+                syncNote.textContent = 'Auto reconfig / server waiting for ' + info.recovery_wait;
         }
 
         function ShowSync(mode) {
-            if (syncClient && (!mode.enabled || mode.version !== syncClient.version)) syncClient = null;
             syncMode = mode;
             syncBox.indeterminate = false;
-            syncBox.disabled = forcePending || syncChanging;
             syncBox.checked = mode.enabled;
-            document.getElementById('reconfig-note').textContent =
-                mode.reconfig && mode.enabled ? ' / Auto reconfig ON' +
-                    (mode.monitor ? ' / B2TT ' + mode.monitor : '') : ' / Auto reconfig OFF';
-            if (!mode.enabled) syncNote.textContent = mode.note || 'Off';
-            else if (!syncClient) {
-                syncNote.textContent = mode.waiting
-                    ? 'On / controlling page not responding. Uncheck before taking over.'
-                    : 'On / controlled in another page. ' + mode.note;
+            for (const id of ['run-number-auto-increment-checkbox', 'wait-device-ready', 'wait-ready']) {
+                const control = document.getElementById(id);
+                control.disabled = mode.enabled;
+                if (mode.enabled) control.checked = true;
             }
+            document.getElementById('run_number').form.querySelectorAll('input').forEach(input => {
+                if (input.value !== 'GET') input.disabled = mode.enabled;
+            });
+            syncBox.disabled = forcePending || syncChanging;
+            document.getElementById('reconfig-note').textContent =
+                mode.enabled && mode.reconfig ? ' / Auto reconfig ON' +
+                (mode.monitor ? ' / B2TT ' + mode.monitor : '') : '';
+            syncNote.textContent = mode.enabled
+                ? 'On / server ' + (mode.waiting ? 'waiting for update' : mode.note)
+                : mode.note || 'Off';
         }
 
-        async function ChangeSync(enable, leaving = false, saved = null) {
-            if (syncChanging || !syncMode || !pageSession) return;
-            const token = enable ? Array.from(crypto.getRandomValues(new Uint8Array(16)),
-                x => x.toString(16).padStart(2, '0')).join('') : '';
-            syncChanging = true;
+        async function RequestSync(action, command = '') {
+            if (syncChanging || !syncMode || !pageSession || forcePending) return;
+            syncChanging = syncBox.disabled = true;
             syncEpoch++;
-            syncBox.disabled = true;
-            syncBox.indeterminate = true;
-            if (!enable) syncClient = null;
-            syncNote.textContent = enable ? 'Enabling...' : 'Disabling...';
             try {
-                const response = await fetch('session/auto-sync', {method:'POST', keepalive:leaving,
-                    body:new URLSearchParams({action:saved ? 'resume-stop' : enable ? 'on' : 'off',
-                                              ...(saved ? {reload_key:saved.key} : {}), version:syncMode.version,
-                                              end_id:pageSession, token})});
+                const response = await fetch('session/auto-sync', {method:'POST',
+                    body:new URLSearchParams({action, command, version:syncMode.version, end_id:pageSession})});
                 const result = await response.json();
                 if (!response.ok || !result.mode) throw Error(result.error || 'Shared status unavailable');
-                if (enable && result.changed && result.mode.enabled && !forcePending) {
-                    syncClient = {token, version:result.mode.version, reconfig:result.mode.reconfig,
-                                  devices:result.mode.devices, initializing:result.mode.resume, recheck:result.mode.resume};
-                    if (saved) {
-                        syncClient.recovering = true;
-                        syncClient.initializing = false;
-                        syncClient.reloadKey = result.reload_key;
-                        syncClient.restoreDevices = result.devices;
-                        syncClient.sequence = {index:saved.index, deadline:saved.deadline};
-                    }
-                    syncNote.textContent = 'Checking E16...';
-                }
                 ShowSync(result.mode);
-                if (syncClient) PollSync(syncClient);
+                return result.changed;
             } catch (error) {
                 syncNote.textContent = 'Change unconfirmed. ' + error.message;
+                if (action === 'manual') alert(error.message);
             } finally {
-                syncChanging = false;
                 syncEpoch++;
-                syncBox.disabled = forcePending || syncBox.indeterminate;
+                syncChanging = false;
+                syncBox.disabled = forcePending || !syncMode;
+                PollRecording();
             }
         }
 
-        function DisableSync(reason) {
-            syncClient = null;
-            syncBox.checked = false;
-            syncNote.textContent = 'Off. ' + reason;
-        }
-
-        function FollowE16(client, sample) {
-            const now = Date.now();
-            if (sample.error) throw Error(sample.error);
-            if (!["RUNNING", "STOPPED"].includes(sample.state) || !Number.isSafeInteger(sample.run) ||
-                sample.run < 0 || typeof sample.fresh !== "boolean") throw Error("Invalid E16 status");
-            if (!socket || socket.readyState !== WebSocket.OPEN || socketClosed ||
-                Date.now() - summaryTime > 3000) throw Error('Controller unavailable');
-            if (!['serviceSelector', 'instanceSelector'].every(id => SelectedTexts(id).join() === 'all') ||
-                !document.getElementById('run-number-auto-increment-checkbox').checked)
-                throw Error('Select all devices and enable auto increment');
-            const mode = UpdateTransitionButtons();
-            if (client.initializing) {
-                if (!DriveSequence(client, ['CONNECT', 'INIT TASK'], 'RUN')) return;
-                client.initializing = false;
-            }
-            const running = sample.state === 'RUNNING';
-            syncNote.textContent = 'E16 run ' + sample.run + ' ' + sample.state;
-            const gap = now - client.validAt;
-            const ready = mode.allowed.includes('RUN');
-            const taking = mode.allowed.includes('STOP');
-            // Before the first RUN only the next E88 number is available.
-            const e88 = ready ? nextRunNumber : latestRunNumber;
-            const knownRun = Number.isSafeInteger(e88) && e88 >= 0;
-            if (client.last && sample.run < client.last.run)
-                throw Error('E16 run number went backwards');
-
-            // A pending command must be acknowledged even across a polling gap.
-            // A timeout changes only the message, never retries the command.
-            if (client.pending && !mode.allowed.includes(client.pending)) {
-                client.check = null;
-                if (now > client.deadline) throw Error('Check E88 transition');
-                if (client.active && !running) client.needStop = true;
-                syncNote.textContent += ' / waiting for E88';
-                return;
-            }
-            client.pending = null;
-            if (!ready && !taking) {
-                client.check = null;
-                syncNote.textContent += ' / waiting for E88 READY or RUNNING';
-                return;
-            }
-
-            // On initial join or after uncertainty, confirm the current pair.
-            // Never issue a command from a stale sample or a missed edge.
-            const interrupted = client.last && (gap < 0 || gap >= 5000 || sample.fresh ||
-                                                sample.generation !== client.generation);
-            if (client.check || client.recheck || interrupted ||
-                (client.last && client.active !== taking) || (!client.last && ready && running)) {
-                if (!knownRun || !sample.generation) throw Error('Waiting for run number and controller lease');
-                const c = client.check;
-                if (!c || sample.fresh || c.generation !== sample.generation ||
-                    c.e88 !== e88 || c.ready !== ready || c.state !== sample.state ||
-                    c.run !== sample.run || c.start !== sample.start || now < c.at || now - c.at >= 5000) {
-                    client.check = {at: now, summary: summaryTime, generation: sample.generation,
-                                    e88, ready, state: sample.state,
-                                    run: sample.run, start: sample.start};
-                    syncNote.textContent += ' / confirming both runs (no commands)';
-                    return;
-                }
-                if (summaryTime <= c.summary) {
-                    syncNote.textContent += ' / waiting for a new E88 summary';
-                    return;
-                }
-                client.check = null;
-                client.recheck = false;
-            }
-            function send(cmd) {
-                client.active = cmd === 'RUN';
-                client.pending = client.active ? 'STOP' : 'RUN';
-                client.deadline = now + 90000;
-                PressTransition(document.querySelector('button[data-command="' + cmd + '"]'), true);
-            }
-            client.validAt = now;
-            client.generation = sample.generation;
-            if (!client.last || client.active !== taking) {
-                // Do not stop an unrelated manual run when arming while E16 is idle.
-                if (taking && !running) {
-                    syncNote.textContent += ' / waiting for E16 RUNNING to join E88';
-                    return;
-                }
-                client.active = taking;
-                client.needStop = false;
-                client.last = sample;
-                if (taking) {
-                    syncNote.textContent += ' / following current E88 run';
-                    return;
-                }
-                if (!running) {
-                    syncNote.textContent += ' / waiting for E16 RUNNING';
-                    return;
-                }
-                // E88 reached READY while E16 was already running.
-                send('RUN');
-                return;
-            }
-
-            // Keep the identity of the run we are following through STOP and READY.
-            // A short STOP must survive a slow E88 RUN transition.
-            const previous = client.last;
-            const newNumber = sample.run > previous.run;
-            const newStart = sample.start !== previous.start;
-            const rollover = newNumber && (sample.start == null || newStart);
-            if (client.active && (!running || rollover)) client.needStop = true;
-            if (client.active) {
-                if (!client.needStop) {
-                    if (newNumber || newStart) syncNote.textContent += ' / waiting for E16 run boundary';
-                    return;
-                }
-                client.needStop = false;
-                send('STOP');
-            } else {
-                if (!running) {
-                    syncNote.textContent += ' / waiting for E16 RUNNING';
-                    return;
-                }
-                // Redis run number and start time may arrive in separate polls.
-                if ((sample.start != null || client.manualStop) && !rollover) {
-                    syncNote.textContent += ' / waiting for E16 run boundary';
-                    return;
-                }
-                client.manualStop = false;
-                client.last = sample;
-                send('RUN');
-            }
-        }
-
-        function DeviceCounts() {
-            return JSON.stringify(lastServices.map(s => [s.service, s.instances.length]).sort());
-        }
-
-        function DriveSequence(client, steps, goal) {
-            // Advance exactly once per acknowledged state. Never use escape transitions.
-            if (!client.sequence) client.sequence = {index:0, deadline:Date.now()+180000};
-            const seq = client.sequence;
-            if (Date.now() > seq.deadline) throw Error('Transition timeout. Check E88 manually');
-            if (socketClosed || socket.readyState !== WebSocket.OPEN || Date.now()-summaryTime > 3000 ||
-                !['serviceSelector','instanceSelector'].every(id => SelectedTexts(id).join() === 'all')) return false;
-            if (client.initializing && (!client.devices || DeviceCounts() !== client.devices)) {
-                syncNote.textContent = 'Auto reconfig / waiting for the original services and device counts';
-                return false;
-            }
-            const mode = UpdateTransitionButtons();
-            if (mode.escape) return false;
-            if (seq.index === steps.length) {
-                if (!goal || !mode.allowed.includes(goal)) return false;
-                client.sequence = null;
-                return true;
-            }
-            const cmd = steps[seq.index];
-            if (!mode.allowed.includes(cmd)) return false;
-            if (cmd === 'END' && !client.endAuthorized) {
-                client.endReady = true;
-                return false;
-            }
-            seq.index++;
-            PressTransition(document.querySelector('button[data-command="' + cmd + '"]'), true);
-            if (cmd === 'END') {
-                endPressed = false;
-                client.sentEnd = true;
-            }
-            return false;
-        }
-
-        function RecoverSession(client, sample) {
-            client.recovering = true;
-            client.endAuthorized = sample.end_authorized;
-            client.reloadKey = sample.reload_key;
-            syncNote.textContent = 'Auto reconfig / ' + sample.source + ' / ' + sample.recovery;
-            if (sample.recovery === 'stop' && !client.sentEnd) {
-                if (client.restoreDevices && DeviceCounts() !== client.restoreDevices) {
-                    syncNote.textContent = 'Auto reconfig / waiting for the original devices';
-                    return;
-                }
-                if (latestRunNumber !== sample.run) throw Error('Run changed during auto reconfig');
-                DriveSequence(client, ['STOP', 'RESET TASK', 'RESET DEVICE', 'END']);
-            }
-        }
-
-        async function PollSync(client, retry = false) {
-            if (syncClient !== client) return;
-            const abort = new AbortController();
-            const timer = setTimeout(() => abort.abort(), 2000);
-            const start = Date.now();
-            const attempt = retry ? 'retry' : client.last ? 'tracking' : 'initial';
-            let stage = 'waiting for headers';
-            try {
-                // The timestamp also appears in the HTTP access log. Keep the lease token private.
-                const response = await fetch('session/auto-sync?poll=' + start, { method: 'POST',
-                    body: new URLSearchParams({ token: client.token, version: client.version, note: syncNote.textContent,
-                        ... (client.reconfig ? {action:'track', devices:DeviceCounts()} : {}),
-                        end_ready:client.endReady ? '1' : '0',
-                        stop_step:client.recovering && client.sequence ? String(client.sequence.index) : '',
-                        run:client.reconfig && client.active && !client.pending && !client.recheck &&
-                            !client.check && !client.recovering && !socketClosed && Date.now()-summaryTime <= 3000 &&
-                            ['serviceSelector','instanceSelector'].every(id => SelectedTexts(id).join() === 'all') &&
-                            UpdateTransitionButtons().allowed.includes('STOP') ? String(latestRunNumber) : '' }), signal: abort.signal });
-                if (!response.ok) throw Error('Status request failed (HTTP ' + response.status + ')');
-                stage = 'reading response';
-                const sample = await response.json();
-                stage = 'response processed late';
-                if (syncClient !== client) return;
-                if (abort.signal.aborted || Date.now() - start >= 2000) {
-                    abort.abort();
-                    throw Error('E16 status request timed out');
-                }
-                if (client.recovering && sample.disarmed && sample.mode.resume) return;
-                if (sample.disarmed) {
-                    syncEpoch++;
-                    ShowSync(sample.mode);
-                    return;
-                }
-                if (sample.recovery) {
-                    RecoverSession(client, sample);
-                    if (client.sentEnd || sample.recovery === 'restarting') return;
-                } else if (!client.recovering) FollowE16(client, sample);
-                setTimeout(() => PollSync(client), 1000);
-            } catch (error) {
-                if (syncClient !== client) return;
-                const elapsed = Date.now() - start;
-                const gap = client.last ? (Date.now() - client.validAt) + ' ms' : 'none';
-                const detail = attempt + ', ' + stage + ', ' + elapsed + ' ms, last valid age ' +
-                    gap + ', ' + document.visibilityState + ', poll=' + start;
-                // Retry only a timed-out status read, never a transition or a rejected lease.
-                if (abort.signal.aborted && !retry && client.last && Date.now() - client.validAt < 4000) {
-                    client.failedPoll = start;
-                    syncNote.textContent = 'E16 status request timed out. Retrying once (no commands)';
-                    setTimeout(() => PollSync(client, true), 0);
-                    return;
-                }
-                const reason = abort.signal.aborted
-                    ? 'E16 status request timed out (' + detail +
-                      (retry ? ', previous poll=' + client.failedPoll : '') + ')'
-                    : error.message;
-                client.check = null;
-                client.recheck = true;
-                syncNote.textContent = 'On / waiting (no commands): ' + reason;
-                setTimeout(() => PollSync(client), 1000);
-            } finally { clearTimeout(timer); }
-        }
-
-        syncBox.checked = false;
-        syncBox.indeterminate = true;
         syncBox.onchange = () => {
             if (!syncMode || syncChanging || syncBox.disabled) return;
-            if (syncBox.checked && !confirm('Enable E16 tracking for this session? Keep this page open. ' +
-                    (syncMode.preference ? 'Auto reconfig will also re-enable for all AMANEQ boards. ' : '') +
-                    'E88 can start and stop automatically. Any controller page can switch tracking off.'))
+            if (syncBox.checked && !confirm('Enable server tracking for all devices? E88 can start and stop ' +
+                'automatically, even after closing this page. Auto reconfig follows your session preference.'))
                 return ShowSync(syncMode);
-            return ChangeSync(syncBox.checked);
+            return RequestSync(syncBox.checked ? 'on' : 'off');
         };
-        window.addEventListener('pagehide', () => {
-            const client = syncClient;
-            if (!client || client.sentEnd) return;
-            // Save only a single-use recovery key. Never persist the command token.
-            if (client.recovering && client.reloadKey && client.sequence &&
-                [1, 2, 3].includes(client.sequence.index)) {
-                try {
-                    sessionStorage.setItem(stopStorage, JSON.stringify({
-                        end:pageSession, version:client.version, key:client.reloadKey,
-                        index:client.sequence.index, deadline:client.sequence.deadline
-                    }));
-                    syncClient = null;
-                    return;
-                } catch (_) { /* Fall back to disarming when storage is blocked. */ }
-            }
-            ChangeSync(false, true);
-        });
 
-        function PressTransition(button, automatic = false) {
+        async function PressTransition(button) {
             const mode = UpdateTransitionButtons();
             const cmd = button.dataset.command;
-            if (!mode.allowed.includes(cmd)) return;
-            if (mode.escape && !confirm(button.textContent + ' for devices that are not in one state?')) return;
-            if (!automatic && syncClient && syncClient.recovering) {
-                alert('Switch Auto sync off before manual control during recovery.');
+            if (!syncMode || syncChanging || forcePending || !mode.allowed.includes(cmd)) return;
+            if (syncMode.enabled) {
+                if (mode.escape || !['serviceSelector','instanceSelector'].every(id => SelectedTexts(id).join() === 'all'))
+                    return alert('Switch Auto sync off before overriding or targeting individual devices.');
+                if (await RequestSync('manual', cmd) && cmd === 'END') endPressed = true;
                 return;
             }
-            if (!automatic && cmd === 'END' && !syncClient && syncMode && syncMode.enabled)
-                ChangeSync(false);
-            if (!automatic && syncClient) {
-                if (cmd === 'END') ChangeSync(false);
-                else {
-                    // Invalidate an in-flight poll. A manual STOP waits for the next E16 run.
-                    const old = syncClient;
-                    syncClient = {token: old.token, version: old.version, reconfig:old.reconfig, recheck: true};
-                    if (cmd === 'STOP' && old.last) {
-                        syncClient.last = old.last;
-                        syncClient.active = false;
-                        syncClient.manualStop = true;
-                        syncClient.pending = 'RUN';
-                        syncClient.deadline = Date.now() + 90000;
-                    }
-                    const next = syncClient;
-                    setTimeout(() => PollSync(next), 1000);
-                }
-            }
+            if (mode.escape && !confirm(button.textContent + ' for devices that are not in one state?')) return;
             pressed = { until: Date.now() + PRESS_HOLD_MS, key: TargetStates().join('|') };
             redis_publish(cmd);
             if (cmd === 'END') endPressed = true;

@@ -533,6 +533,8 @@ def run_webctl(a,launch,procs,logs,env,devices,inputs,setup,port,report,keep_pre
     # Never accept a PID, a process group or a device name from the browser.
     end_id=secrets.token_hex(16)
     end_request=a.output/f'force-end-{end_id}.request'
+    # Bind automatic commands to this launcher's complete device inventory.
+    (a.output/'controller-devices.json').write_text(json.dumps({name: f'{name}-{os.getpid()}' for name in devices}))
     (a.output/'force-end.id').write_text(end_id)
     launch('webctl',command)
     # daq-webctl terminates when a browser drops its WebSocket abruptly (unhandled "Broken pipe").
