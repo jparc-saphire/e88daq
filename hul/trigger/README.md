@@ -66,3 +66,5 @@ directory it also writes and reads back every file in `param/` through a loopbac
 HUL_TRIGGER_IP=127.0.0.1 hul/trigger/build-tools.sh <dir>
 HUL_TRIGGER_TEST_SOFTWARE=<dir> python3 -m unittest tests.test_hul_trigger
 ```
+
+The HUL trigger tools write and read back the registers; they have been tested against a loopback responder and on the board, where every read-back value matched.

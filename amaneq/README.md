@@ -38,6 +38,10 @@ mznctl.py set    ... --writer <write_mzn_register> --yes                        
 `monitor/` reads the free-running scalers of the Str-HRTDC mezzanines (hit counts of the 32 channels, throttling and
 run times) at a fixed period, keeps every reading, and serves counters for Prometheus.
 
+The mezzanine scaler monitor (amaneq/monitor) passed loopback tests and a bounded two-snapshot test of fourteen mezzanines.
+Collection took about 0.103 seconds per cycle. Optional runtime parameter mapping and a separate file-based heartbeat
+observer are available; the latter reuses the online analyzer format library. Continuous operation and its effect on an active DAQ have not been verified.
+
 - `monitor/amq_mzn_scaler.cc` (`amq-mzn-scaler <board-ip> up,low`, built by `build-control-tools.sh`) reads the scalers
   of one board and prints one JSON line per mezzanine. It writes nothing to the mezzanines: unlike amaneq-soft's
   `read_mzn_scr`, it does not reset a FIFO that is not empty (it empties it by reading and reports the mezzanine as not
