@@ -161,10 +161,10 @@ So too few workers lose time frames; check for losses under load.
 It writes one `.marks.tsv.timing.bin` file per worker.
 
 Supply the calibrated slope with `--filter-b2tt-slope` or with the parameter settings.
-See [the filter options and timing format](../../online-filter/README.md#b2tt-with-timing-and-whole-frame-samples-b2tt-sc-qa).
+See [the filter options and timing format](https://github.com/jparc-saphire/nestdaq-filter/blob/7200d4e0514fee9048345c15dfd966461b5f5e8b/docs/b2tt-calibration.md).
 
 `--filter-kind b2tt-sc-win` makes the same selection.
-It keeps only the time windows of a coincidence in the frames it keeps ([windows](../../online-filter/README.md#b2tt-with-time-windows-b2tt-sc-win)).
+It keeps only the time windows of a coincidence in the frames it keeps ([windows](https://github.com/jparc-saphire/nestdaq-filter/blob/7200d4e0514fee9048345c15dfd966461b5f5e8b/docs/time-window.md)).
 The session page can select it between runs.
 
 ### Keep the filter without a run file

@@ -181,7 +181,7 @@ The session page starts such a session for you; see the [session page](session-p
 ### Write filtered files
 
 These options apply to a timeframe run.
-The filters read the *side output* of the TimeFrameBuilder; see [online-filter/README.md](../../online-filter/README.md).
+The filters read the *side output* of the TimeFrameBuilder; see [online-filter/README.md](https://github.com/jparc-saphire/nestdaq-filter/blob/7200d4e0514fee9048345c15dfd966461b5f5e8b/README.md).
 
 - `run --sc-filter-prescale N --e88-param <e88param>/<series>/index.txt` also writes `runXXXXXX_sc.dat`.
   It holds the time frames kept by the SC coincidence filter, with an unbiased prescale of 1 in N.
@@ -191,7 +191,7 @@ A timeframe run with no side-output filter (and without `--no-file`) still start
 But it prints a warning and records it under `warnings` in the report.
 Take data with at least `--prescale-filter N`.
 
-Build the filter first ([online-filter/README.md](../../online-filter/README.md)).
+Build the filter first using the [FairMQ device instructions](https://github.com/jparc-saphire/nestdaq-filter/blob/7200d4e0514fee9048345c15dfd966461b5f5e8b/docs/online-operation.md).
 
 ### Run a live monitor
 
