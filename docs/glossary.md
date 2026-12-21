@@ -25,9 +25,18 @@ The trigger receiver board reads it and writes B2TT records into the E88 data.
 Each record carries the E16 trigger information: spill ID, event ID and time stamp.
 These records let the analysis match E88 data to E16 events.
 
+**Base FPGA**
+
+The FPGA of an AMANEQ board itself, as opposed to the FPGAs on its mezzanines.
+
 **Beamtime**
 
 A period in which the accelerator delivers beam to the experiment.
+
+**Board-access lock**
+
+A shared lock file that keeps two tools from reading or writing the boards at the same time.
+The run control and the scaler monitor both take it.
 
 **Coincidence**
 
@@ -46,6 +55,10 @@ Data acquisition: reading the detector signals and writing them to files.
 
 A server that runs the DAQ processes and is connected to the boards by its own network.
 
+**daq-webctl**
+
+The NestDAQ web controller program behind the controller page.
+
 **Data source**
 
 A board whose data the DAQ reads: the trigger receiver, an HR-TDC board or the radiation monitor.
@@ -55,6 +68,11 @@ The data sources are listed under `data_sources` in the setup file.
 
 One process of a NestDAQ chain, for example a sampler, an STFBuilder or the FileSink.
 NestDAQ starts, configures and stops the devices together.
+
+**DQM**
+
+Data-quality monitoring.
+In the chain, `dqm` is the name of the side output of the TimeFrameBuilder.
 
 **E16, E88**
 
@@ -78,17 +96,30 @@ The NestDAQ device that writes time frames to a run file.
 
 See *online filter*.
 
+**Flash**
+
+The memory on a board that keeps the firmware while the power is off.
+The FPGAs load their program from it at power-up or on request.
+
 **FPGA**
 
 Field-programmable gate array: the programmable chip on the boards.
 Its program is called the firmware.
 
 
-## H–N
+## G–N
+
+**Grafana**
+
+A web tool that draws the data collected by Prometheus as dashboards.
 
 **HBF**
 
 See *heartbeat frame*.
+
+**Heartbeat delimiter**
+
+The data word with which a board marks the end of a heartbeat frame.
 
 **Heartbeat frame**
 
@@ -102,10 +133,6 @@ A switch on the MIKUMARI root.
 When it is on, the boards send data cut into heartbeat frames; when it is off, they send nothing.
 The DAQ switches it on at the start of a run and off at the end.
 
-**Heartbeat delimiter**
-
-The data word with which a board marks the end of a heartbeat frame.
-
 **HR-TDC**
 
 High-resolution time-to-digital converter.
@@ -117,9 +144,21 @@ Each HR-TDC board carries two mezzanine cards ("up" and "low") with 32 channels 
 Hadron Universal Logic module: an FPGA board used for the trigger logic.
 E88 uses one HUL for the trigger and one for the matrix trigger.
 
+**Install prefix**
+
+The directory into which NestDAQ and the devices are installed, given by the variable `NESTDDAQ_PREFIX`.
+
 **J-PARC**
 
 Japan Proton Accelerator Research Complex, the accelerator facility where E88 runs.
+
+**JSROOT**
+
+The JavaScript viewer of ROOT histograms, used by the live monitor in the web browser.
+
+**JTAG**
+
+The programming and debugging port of an FPGA.
 
 **Leading edge, trailing edge**
 
@@ -136,6 +175,10 @@ Its source is in a separate repository and is pinned in `online-analyzer/`.
 A trigger made by a HUL that accepts only chosen combinations of detector segments.
 The combinations are loaded as a table.
 
+**Metric**
+
+A named number, such as a rate or a counter, that a program publishes for monitoring.
+
 **Mezzanine**
 
 A small board mounted on another board.
@@ -150,10 +193,25 @@ The root sends the common clock and the heartbeat timing over it, so that all bo
 
 Multi-gap resistive plate chamber: a detector of E88 used for time-of-flight measurement.
 
+**Multipart message**
+
+One FairMQ message made of several parts.
+The FileSinks receive one time frame as one multipart message.
+
 **NestDAQ**
 
 The DAQ framework used here, developed by the SPADI Alliance.
 It runs the devices, connects them with FairMQ and keeps their settings and state in Redis.
+
+**nestdaq-user-impl**
+
+The NestDAQ repository with the standard devices (sampler, STFBuilder, TimeFrameBuilder, FileSink).
+e88daq builds a copy of it with its own patches.
+
+**NIM**
+
+A standard for logic signals and modules in nuclear and particle physics electronics.
+The front-panel logic signals of the HUL are NIM signals.
 
 
 ## O–R
@@ -164,10 +222,18 @@ A NestDAQ device that reads a copy of the time frames during a run (the side out
 For example, a prescale filter keeps one time frame in N, and a coincidence filter keeps time frames in which chosen detectors fired together.
 See [online-filter/README.md](../online-filter/README.md).
 
+**Power cycle**
+
+Switching a board off and on again, which reloads all its FPGAs from flash.
+
 **Prescale**
 
 Keeping only one of every N items, to reduce the amount of data.
 "Unbiased" means the choice does not depend on the content.
+
+**Prometheus**
+
+A monitoring server that collects metrics from programs over HTTP and keeps them as time series.
 
 **Radiation monitor**
 
@@ -194,14 +260,33 @@ A setting or a counter inside a board, read or written with RBCP.
 A version of this repository marked with a Git tag such as `v1.1.26`.
 The DAQ hosts run only releases, and each run records its release.
 
+**Replay**
+
+Feeding data saved from real boards into the DAQ chain instead of reading the boards.
+It is used for tests without hardware.
+
+**ROOT**
+
+The data analysis framework of CERN, used for histograms and analysis files.
+
 **Run**
 
 One period of data taking with one run number, from RUN to STOP.
 Its data are written to `runNNNNNN.dat`, where `NNNNNN` is the run number with six digits.
 
+**Run comment**
+
+A short text set for each run, at most 255 bytes.
+The FileSink writes it into the header and the trailer of the run file.
+
 **Run list**
 
 The record of all runs: one YAML file per run in the `runlist/` directory next to the data, with the time, the settings and the board status.
+
+**Run mark**
+
+The file `.daq-active` in the data directory, present while a run is being taken.
+Tools that must not disturb a run check for it.
 
 
 ## S–Z
@@ -210,6 +295,14 @@ The record of all runs: one YAML file per run in the `runlist/` directory next t
 
 The scintillation counters of E88.
 Several online filters look for coincidences of SC hits.
+
+**Scaler**
+
+A counter on a board that counts signals, for example the hits of each channel.
+
+**SEM**
+
+The function in the FPGA firmware that finds and corrects errors that radiation causes in the configuration memory of the FPGA (see *SEU*).
 
 **Session**
 
@@ -225,6 +318,10 @@ See [run-control/README.md](../run-control/README.md).
 
 `config/local/setup.yaml`: the list of boards, their addresses and the storage directory for one DAQ configuration.
 The template is `config/setup.yaml.example`.
+
+**SEU**
+
+Single-event upset: a bit of memory flipped by radiation.
 
 **Side output**
 
@@ -249,10 +346,18 @@ The data of one data source for one time frame.
 
 The NestDAQ device that cuts the data of one board into sub time frames.
 
+**Str-HRTDC**
+
+The firmware that makes an AMANEQ board a streaming HR-TDC.
+
 **Submodule**
 
 Another Git repository included in this one at a fixed commit, for example `online-analyzer/`.
 `git clone --recurse-submodules` fetches them together with this repository.
+
+**TDC**
+
+Time-to-digital converter: a circuit that records the time of a signal.
 
 **Throttling**
 
@@ -281,6 +386,10 @@ In this streaming DAQ the trigger signals are recorded like other signals and do
 
 The AMANEQ board that reads the B2TT link of E16 and puts B2TT records into the E88 data.
 In the setup file it has the role `receiver`.
+
+**UNBOUND**
+
+The value written in a record when the value is not known or was not recorded.
 
 **Worker**
 
