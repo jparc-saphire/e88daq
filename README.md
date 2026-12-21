@@ -94,7 +94,7 @@ Its exact version is pinned in `manifests/` or as a submodule, so one commit of 
 
 - Linux (the DAQ hosts run a RHEL-compatible distribution).
 - Git and Python 3.8 or newer with PyYAML, for the tests and the offline tools.
-- A C++ compiler, CMake and the libraries listed in [nestdaq/README.md](nestdaq/README.md), to build NestDAQ and the devices.
+- A C++ compiler, CMake and the other programs that `nestdaq/scripts/check-prerequisites.sh` looks for, to build NestDAQ and the devices ([building NestDAQ](nestdaq/docs/building.md)).
 - Network access to the boards, only for taking real data.
 
 
