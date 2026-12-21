@@ -7,3 +7,6 @@
 [submodule "hul/mtx/hul-mtx3d"]
 	path = hul/mtx/hul-mtx3d
 	url = https://github.com/jparc-saphire/hul-mtx3d.git
+[submodule "online-filter"]
+	path = online-filter
+	url = git@github.com:jparc-saphire/nestdaq-filter.git

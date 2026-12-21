@@ -46,7 +46,7 @@ Parts that are not finished are listed under [Not yet available](#not-yet-availa
 | check the boards and take runs | [run-control/README.md](run-control/README.md) |
 | configure or monitor the AMANEQ boards | [amaneq/README.md](amaneq/README.md) |
 | set the HUL trigger and the matrix trigger | [hul/README.md](hul/README.md) |
-| choose or change an online filter | [online-filter/README.md](online-filter/README.md) |
+| choose or change an online filter | [online-filter/README.md](https://github.com/jparc-saphire/nestdaq-filter/blob/7200d4e0514fee9048345c15dfd966461b5f5e8b/README.md) |
 | check a recorded file, or diagnose the network and the disk | [tools/README.md](tools/README.md) |
 | make or install a release | [Releases](tools/README.md#releases) |
 | run the unit tests | [tests/README.md](tests/README.md) |
@@ -59,8 +59,9 @@ Parts that are not finished are listed under [Not yet available](#not-yet-availa
 You need Git and Python 3.8 or newer with PyYAML. No board and no NestDAQ installation are needed for these steps.
 
 ```bash
-git clone --recurse-submodules https://github.com/jparc-saphire/e88daq.git
+git clone https://github.com/jparc-saphire/e88daq.git
 cd e88daq
+git submodule update --init --recursive online-analyzer hul/trigger/hul-trigger hul/mtx/hul-mtx3d
 python3 -m unittest discover -s tests
 ```
 
@@ -77,7 +78,7 @@ e88daq/
 ├── run-control/      checks the boards and takes runs (daqctl.py, session page)
 ├── amaneq/           tools and settings for the AMANEQ boards
 ├── hul/              tools and settings for the HUL trigger and the matrix trigger
-├── online-filter/    filters that keep a selected part of the data during a run
+├── online-filter/    nestdaq-filter (pinned submodule, requires SSH access)
 ├── online-analyzer/  live monitor (a separate repository, pinned as a submodule)
 ├── tools/            offline checks, diagnostics, releases, data copy
 ├── tests/            unit tests (no board needed)

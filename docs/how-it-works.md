@@ -61,7 +61,7 @@ board ──► AmQStrTdcSampler ──► STFBuilder ──┘          │
    When they cannot keep up, they receive fewer copies; the main file is not affected.
 
 How to build and start the chain: [nestdaq/README.md](../nestdaq/README.md).
-The filters: [online-filter/README.md](../online-filter/README.md).
+The filters: [online-filter/README.md](https://github.com/jparc-saphire/nestdaq-filter/blob/7200d4e0514fee9048345c15dfd966461b5f5e8b/README.md).
 
 
 ## 4. Recording modes

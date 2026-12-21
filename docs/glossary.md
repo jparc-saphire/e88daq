@@ -220,7 +220,7 @@ The front-panel logic signals of the HUL are NIM signals.
 
 A NestDAQ device that reads a copy of the time frames during a run (the side output) and keeps only some of them in a separate file.
 For example, a prescale filter keeps one time frame in N, and a coincidence filter keeps time frames in which chosen detectors fired together.
-See [online-filter/README.md](../online-filter/README.md).
+See [online-filter/README.md](https://github.com/jparc-saphire/nestdaq-filter/blob/7200d4e0514fee9048345c15dfd966461b5f5e8b/README.md).
 
 **Power cycle**
 
@@ -353,7 +353,7 @@ The firmware that makes an AMANEQ board a streaming HR-TDC.
 **Submodule**
 
 Another Git repository included in this one at a fixed commit, for example `online-analyzer/`.
-`git clone --recurse-submodules` fetches them together with this repository.
+`git clone --recurse-submodules` fetches them together with this repository if you have access to all of them. The [quick start](quick-start.md) shows how to fetch only the public dependencies.
 
 **TDC**
 

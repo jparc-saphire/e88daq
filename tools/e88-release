@@ -99,7 +99,12 @@ cmd_deploy() {
     trap 'rc=$?; if [[ $rc != 0 && -e $rel && ${SWITCHED:-} != 1 ]]; then chmod -R u+w "$rel" 2>/dev/null; rm -rf "$rel"; echo "#E: failed; the half-built $rel was removed, current is unchanged" | tee -a "$LOG"; fi' EXIT
     git clone -q --branch "$tag" "$REPO" "$rel" >>"$LOG" 2>&1 || die "cannot clone $tag from $REPO"
     say "commit $(git -C "$rel" rev-parse HEAD)"
-    git -C "$rel" submodule update -q --init --recursive hul/trigger/hul-trigger hul/mtx/hul-mtx3d online-analyzer >>"$LOG" 2>&1 || die "submodule update failed"
+    local -a modules=(hul/trigger/hul-trigger hul/mtx/hul-mtx3d online-analyzer)
+    # Earlier tags contain the filter sources directly.
+    if git -C "$rel" config -f .gitmodules --get submodule.online-filter.path >/dev/null; then
+        modules+=(online-filter)
+    fi
+    git -C "$rel" submodule update -q --init --recursive "${modules[@]}" >>"$LOG" 2>&1 || die "submodule update failed"
     # config/local is a real directory of links: .gitignore ("/config/local/") ignores a directory, not a link to one
     mkdir -p "$rel/config/local"
     for f in "$O"/config/*; do ln -s "$f" "$rel/config/local/$(basename "$f")"; done

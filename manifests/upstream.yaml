@@ -24,6 +24,9 @@ upstream:
     commit: 86fef97ccc4e6488739e2d8b549a1c5bddd3542e
     status: candidate
 submodules:
+  online-filter:
+    url: git@github.com:jparc-saphire/nestdaq-filter.git
+    note: pinned by the submodule commit
   online-analyzer:
     url: https://github.com/jparc-saphire/NestdaqAnalyzer.git
     note: pinned by the submodule commit

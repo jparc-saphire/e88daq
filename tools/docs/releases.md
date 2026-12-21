@@ -18,6 +18,12 @@ Two tools handle releases:
 - `e88-release` puts a tagged release in place on the DAQ host, and goes back to the previous one.
 
 
+## Check filter access
+
+For releases with the `online-filter` submodule, the account preparing a release and the deployment account both need SSH read access to [nestdaq-filter](https://github.com/jparc-saphire/nestdaq-filter). Check access with `git ls-remote git@github.com:jparc-saphire/nestdaq-filter.git HEAD` before scheduling the update.
+
+Use the current `tools/e88-release` on the deployment host. Earlier copies omit the filter from the submodule list. The current script also accepts older tags with the filter sources directly in the tree.
+
 ## Check the repository before tagging
 
 ```bash

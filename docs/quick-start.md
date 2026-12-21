@@ -26,16 +26,19 @@ For the big picture, read [how the DAQ works](how-it-works.md) first or alongsid
 
 ## 1. Get the code
 
-This copies the repository and the other repositories it uses (its *submodules*).
+This fetches the repository and the public submodules used in this walkthrough.
 
 ```bash
-git clone --recurse-submodules https://github.com/jparc-saphire/e88daq.git
+git clone https://github.com/jparc-saphire/e88daq.git
 cd e88daq
+git submodule update --init --recursive online-analyzer hul/trigger/hul-trigger hul/mtx/hul-mtx3d
 ```
 
 **Expected:** a new directory `e88daq` with `README.md`, `nestdaq/`, `run-control/` and the other directories.
 
-**If it fails:** if the submodule directories (for example `online-analyzer/`) are empty, run `git submodule update --init --recursive` inside `e88daq`.
+**If it fails:** if the submodule directories (for example `online-analyzer/`) are empty, repeat the last command inside `e88daq`.
+
+To build filters as well, use an account with SSH read access to [nestdaq-filter](https://github.com/jparc-saphire/nestdaq-filter) and run `git submodule update --init online-filter`. A full recursive clone also needs that access. See the [filter build guide](https://github.com/jparc-saphire/nestdaq-filter/blob/7200d4e0514fee9048345c15dfd966461b5f5e8b/docs/online-operation.md).
 
 
 ## 2. Run the unit tests
