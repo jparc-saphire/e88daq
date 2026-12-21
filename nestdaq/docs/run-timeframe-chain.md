@@ -1,0 +1,129 @@
+# The time-frame chain launcher
+
+This page describes `scripts/run-timeframe-chain.py` and all its options.
+
+[Back to the nestdaq README](../README.md)
+
+## What the chain does
+
+- `scripts/run-timeframe-chain.py` — the default chain. One `AmQStrTdcSampler` → `STFBuilder` per entry of `data_sources`
+  in the setup file (for example the Receiver and several HR-TDC boards), all into one `TimeFrameBuilder` → `FileSink`. Each STF holds one heartbeat frame,
+  so the TimeFrameBuilder joins the sources by heartbeat-frame number. Output: `runXXXXXX.dat` in the storage directory.
+
+## Read the boards
+
+  - `--live` reads the boards in the setup file; `--set-hbfstate` switches the root HBF on for the capture and off afterwards.
+
+## Buffer between the TimeFrameBuilder and the FileSink
+
+  - `--tfb-out-buffer N` (default 10000, about 5 s of time frames; 0 for the FairMQ default of 1000) is the number of messages queued
+    on each side between the TimeFrameBuilder and the FileSink, so that a FileSink waiting a few seconds for its disk does not stop the
+    TimeFrameBuilder and the sources. It costs memory only while the FileSink is behind (about 0.5 MB per time frame at 1 GB/s).
+
+## Choose the data sources
+
+  - `--sources NAME ...` uses only the named `data_sources` entries, in that order (default: all, in setup order).
+    Service names follow the entry names: `hrtdc2` becomes `Hrtdc2Input` → `Hrtdc2STF`.
+
+## Replay saved sub time frames
+
+  - `--replay FILE ... --sender build/devices/StfPartSender` feeds saved STFs instead of boards, one file per selected source
+    (prepare the inputs with `tools/replay_timeframe_inputs.py`).
+
+## Side-output filters
+
+  - `--sc-filter-prescale N --e88-param INDEX` also runs the SC coincidence filter (`../online-filter`, device
+    `e88-sc-filter-device`, built in `build/online-filter`; `--sc-filter-exe` gives another path) on the `dqm` side output
+    of the TimeFrameBuilder, and a second FileSink (`FilterSink`) writes the kept time frames to `runXXXXXX_sc.dat` next to
+    the run file, with `runXXXXXX_sc.marks.tsv` and `runXXXXXX_sc.summary.json`. The run file is unchanged: the TimeFrameBuilder
+    sends to the side output only when the filter can take the time frame. The summaries are copied into the chain report.
+    `--prescale-filter N` runs the plain prescale (1 of N time frames, content not read, no parameters) the same way and writes
+    `runXXXXXX_ps.dat`. One side-output filter per session. Its kind (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `b2tt-sc-qa`, `b2tt-sc-win`, `trigger`, `prescale`, `off`) and N can be changed between runs:
+    the filter reads `run-settings.txt` in the output directory at every RUN (written at the start, replaced by the session page;
+    `--initial-filter-settings KIND:N` makes the start value the settings of the previous session instead of the filter options),
+    the file names keep the suffix of the session, and the summary of each run records the kind and N used.
+
+## Web controller and run hooks
+
+  - `--webctl ADDR:PORT` starts `daq-webctl` (the NestDAQ web controller) at that address and leaves the state transitions,
+    RUN, STOP, the run number, and END to the browser (`http://ADDR:PORT/daq-webctl.html`). The page is `webctl/daq-webctl.html` of this
+    directory (given with `--doc-root`; based on the NestDAQ page, MIT License in `webctl/LICENSE-nestdaq`): its state transition
+    buttons can be pressed only when every chosen device is in the state the transition starts from (none during a transition, or for
+    up to 5 s after a press until the states change; only RESET DEVICE and END PROCESS, with a confirmation, when the devices disagree,
+    one is in ERROR, or a transition has not moved for 30 s; none when the page has lost the controller), it colours the cell of the
+    current state of each service, shows whether the session saves data (the newest run file and its size, or "NOT SAVING DATA" for a
+    `--no-file` session), sets the side-output filter for the next RUN, and sets the run comment. APPLY LATEST applies the filter
+    settings applied most recently from the page and LATEST fills in the comment set most recently (press SET to use it), also from
+    an earlier session. The last three use the session page
+    (`../run-control/session-server.py`) under the same proxy and show "unknown" when it cannot be reached. After END PROCESS, once the session has ended, the page goes to the session page (`session/`) to start the next one. `scripts/webctl-hook.py` runs around
+    RUN and STOP: after RUN it waits until every sampler has connected and then switches the root HBF on; before STOP it switches it off
+    and holds STOP until the data path is empty: at least 1 s longer than the TimeFrameBuilder's buffer timeout (so that its last incomplete
+    time frames are sent), and until every FileSink has logged two once-a-second rate lines with nothing received; at most 60 s, after which
+    STOP is published anyway and the hook record has a warning. The devices stay up between the runs of a session, so a time frame still
+    queued at STOP would otherwise be written at the start of the next run's file. The FileSinks receive one time frame as one multipart
+    message (`--multipart true`), so a STOP never splits a time frame between two files, and at STOP they write what is still queued to
+    the run's file before the trailer (`patches/nestdaq-user-impl/0002-filesink-stop-drain.patch`).
+    The session ends when every device has exited (END) or on Ctrl-C/SIGTERM, and the HBF is switched off then as well.
+    Hook results are in `hooks.jsonl` in the output directory; the post-run record also holds the run number and the run comment.
+    The same hooks create and complete the run list entry of every run (`<data-dir>/runlist/runNNNNNN.yaml` with a snapshot of the configuration, see
+    `../run-control/README.md`) from `session-context.json`, which the chain writes in the output directory at its start; a failure to record is
+    listed in the hook record and never stops the run. `--live` refuses a checkout that is not a clean tag unless `--allow-untagged` is given;
+    `--preflight` and `--hul-state` hand the board status and the last HUL parameter files to the entries.
+    The run comment is the Redis key `run_info:run_comment` of the session: the FileSink writes it into the header and trailer of
+    the run file at RUN (at most 255 bytes). daq-webctl itself cannot set it, so the controller page sets it through the session page. Bind to 127.0.0.1 and reach it through an SSH tunnel
+    or the password-protected proxy of the experiment portal.
+    When the session server restarts a session after automatic reconfiguration,
+    the launcher restores the latest saved comment in the new session Redis before starting devices.
+    `daq-webctl` aborts when a browser drops its WebSocket abruptly; it keeps no state of its own, so the launcher restarts it
+    (recorded as `webctl_restarts` in `report.json`) and the devices and the run continue.
+
+## Live monitoring
+
+  - Live monitoring works with or without a run file, including filter-only runs. Rebuild TimeFrameBuilder with
+    patch 0003 before using either option. Choose one of the following outputs.
+    - `--analyzer-http ADDR:PORT` starts `nda-online-monitor` locally with the session's initial run number.
+      It serves JSROOT while RUNNING. The launcher limits its address space to 64 GiB by default
+      (`--analyzer-memory-gb`, 0 disables the limit) and disables core dumps.
+    - `--dqm-bind IPV4:PORT` starts a FairMQ proxy (`DqmRelay.log`) from the dedicated monitor IPC socket to TCP.
+      Use a private interface. Any host that can reach it can receive the stream. Connect one remote
+      `nda-online-monitor` with `--control static --channel-config name=in,type=pull,method=connect,address=tcp://IPV4:PORT,rcvBufSize=4`.
+    - `--monitor-prescale N` offers the first built frame and every Nth frame thereafter (default 32).
+      Each copy gets one zero-timeout send, with short queues. The builder reports skipped sends at STOP.
+      Sampling and drops produce gaps and can bias rates and timing distributions. Check continuity on the recorded data.
+      The filter keeps its own dqm socket. Neither monitoring option reads the run file. Disable independent
+      file followers separately to avoid replay I/O. Use `nda-replay` explicitly for file analysis.
+
+## Debug lines left out of the log
+
+  - In every run the launcher also leaves the TimeFrameBuilder's debug lines for incomplete time frames (`#D Output incomplete TF`,
+    `#D TFB Fail.`) out of `TimeFrameBuilder.log`: it counts them and writes one summary line per minute. Sources that lose heartbeat
+    frames made these lines 5 GB in eight hours; the number of incomplete time frames stays in the online analyzer.
+
+## B2TT filters with timing and time windows
+
+  - `--filter-kind b2tt-sc-qa --sc-filter-prescale 100` selects about 1% whole frames by run and TF hash and writes
+    per-worker `.marks.tsv.timing.bin` files. Supply the calibrated slope with `--filter-b2tt-slope` or the parameter settings.
+    See [the filter options and timing format](../online-filter/README.md#b2tt-with-timing-and-whole-frame-samples-b2tt-sc-qa).
+    `--filter-kind b2tt-sc-win` makes the same selection and keeps only time windows of the frames it keeps for a coincidence
+    ([windows](../online-filter/README.md#b2tt-with-time-windows-b2tt-sc-win)); the session page can select it between runs.
+
+## Filters without a run file
+
+  - `--filter-without-file` (with `--no-file` and a side-output filter) keeps the filter instead of skipping it: the filter's files are then the only output of the
+    run (the live monitor remains available). `--filter-kind` sets the kind of the filter at the start (`sc`, `sc-mrpc`, `sc-mrpc-pairs`, `e16-sc`, `b2tt-sc`, `b2tt-sc-qa`, `b2tt-sc-win`, `trigger`;
+    the output files are named after it) and `--filter-workers N` runs N filter devices on the same `dqm` output, each with its own files (`_w1` ... `_wN`) and its own
+    unbiased prescale (1 of N of the time frames it receives). One filter of the `sc-mrpc` kinds handles about 0.3 GB/s of time frames; the TimeFrameBuilder skips
+    the time frames that no filter can take, so too few workers lose time frames (check for losses under load). Marks and summaries are written per worker.
+
+## Run without a file
+
+  - `--no-file` starts no FileSink, so no run file is written; the TimeFrameBuilder runs with `--discard-output true` and
+    discards the time frames. Its error line for every discarded time frame (about 0.1 kB, some 0.7 GB per hour) is left out of
+    `TimeFrameBuilder.log`: the launcher counts these lines, writes one summary line per minute, and records the total in
+    `log_lines_left_out` of `report.json`. Side-output filters are skipped (recorded as
+    `side_filter_skipped`) unless explicitly retained.
+
+## Redis
+
+  - Every invocation starts its own Redis on 127.0.0.1 (with the RedisTimeSeries module that TimeFrameBuilder needs for metrics)
+    and stops only the processes it started.
