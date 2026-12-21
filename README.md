@@ -1,65 +1,119 @@
 # e88daq
 
-DAQ software and configuration for the J-PARC E88 streaming DAQ.
-This repository is cloned on the DAQ hosts, and production runs are taken with the processes and configuration in it.
+e88daq is the data acquisition (DAQ) software of the J-PARC E88 experiment.
 
-The DAQ is built on [NestDAQ](https://github.com/spadi-alliance/nestdaq) and
-[nestdaq-user-impl](https://github.com/spadi-alliance/nestdaq-user-impl).
-Front-end boards are AMANEQ (Str-HRTDC and a B2TT trigger receiver) and HUL (trigger logic and 2D matrix).
+It reads the front-end boards, builds time frames from their data, writes run files, and controls the runs.
+The DAQ hosts run it directly from a tagged release of this repository.
 
-## What is in this repository
+If a word on this page is new to you, look it up in the [glossary](docs/glossary.md).
 
-This repository holds what runs on the DAQ hosts and its configuration.
-Source code that is developed elsewhere (FPGA firmware, NestDAQ itself, the online analyzer)
-is not copied here; its exact version is pinned in `manifests/` or as a submodule,
-so that one commit of this repository identifies everything used in a run.
 
-```
-e88daq/
-├── nestdaq/
-│   ├── scripts/       fetch and build pinned NestDAQ; run the DAQ chain
-│   ├── devices/       E88 FairMQ devices
-│   ├── webctl/        controller page served by daq-webctl (based on the NestDAQ page)
-│   ├── lib/           Python helpers shared by the scripts (TF/STF format, run file names)
-│   └── topology/      device chains for other board setups
-├── run-control/       board checks, HR-TDC preparation, runs (daqctl.py), and the disk guard
-├── amaneq/            AMANEQ control tools (pinned build), board settings, and the mezzanine scaler monitor
-├── hul/
-│   ├── trigger/       HUL trigger parameters and register tools
-│   └── mtx/           matrix trigger parameters and the control programs (hul-mtx3d submodule)
-├── online-filter/     online filters: SC up/down coincidence with an unbiased prescale, plain prescale (file versions, FairMQ device)
-├── online-analyzer/   online analyzer (submodule, pinned)
-├── tools/             offline checks of captured data, network and write-path diagnostics, localhost chain tests, releases
-├── tests/             unit tests (no board needed)
-├── docs/logbook/      dated summaries of data taking and DAQ checks
-├── manifests/         pinned versions of upstream software
-└── config/            configuration templates (*.example)
-```
+## Who this is for
 
-## Setup
+- **New members** who want to understand how the E88 DAQ works and try the tools without touching the hardware.
+  Start with the [quick start](docs/quick-start.md).
 
-```bash
-git clone --recurse-submodules <repository URL> e88daq
-```
+- **DAQ shifters and operators** who prepare the boards and take runs.
+  Read [run control](run-control/README.md).
 
-Then, on the DAQ host:
+- **Developers** who change the DAQ software.
+  Read [how the DAQ works](docs/how-it-works.md) first, then the README of the part you change.
 
-1. Copy `config/local.env.example`, `config/setup.yaml.example`, and `config/hul-trigger.env.example` to `config/local/` and fill them in.
-2. Build NestDAQ and the devices: [nestdaq/README.md](nestdaq/README.md).
-3. Build the board control tools: [amaneq/README.md](amaneq/README.md) and [hul/trigger/README.md](hul/trigger/README.md).
-4. Check the boards and take runs: [run-control/README.md](run-control/README.md).
-   Build the online analyzer and filters if they are used ([nestdaq/README.md](nestdaq/README.md), [online-filter/README.md](online-filter/README.md)).
-5. Check the data: [tools/README.md](tools/README.md).
-
-## Host-specific configuration
-
-Do not commit IP addresses, MAC addresses, host names, ports, passwords, keys, or data files.
-Copy a template from `config/*.example` to `config/local/` (ignored by Git) and edit it there.
 
 ## Status
 
-Under construction. The TimeFrameBuilder chain takes any number of data sources from the setup file. It has been tested by replaying saved data
-(the B2TT receiver and one Str-HRTDC board, and an eight-source chain); live operation with these scripts is not tested yet.
-Live monitoring samples a separate TimeFrameBuilder output in both recording modes. Filters use their own side output.
-Rebuild TimeFrameBuilder with the current patches before enabling monitoring (see [nestdaq](nestdaq/README.md)).
-The 2D matrix tools are being added. See [run control](run-control/README.md#optional-run-summary-in-google-sheets) for the optional run list exporter and [Discord notifications](run-control/README.md#optional-discord-data-taking-notifications).
+As of 2026-12-21:
+
+- All runs of the 2026 November–December beamtime from run 100 (2026-12-03) to run 709 (2026-12-21) were taken with this software.
+  Each run used a tagged release, from `v0.1.6` to `v1.1.26`, and the run list records the release of every run.
+
+- At the end of the beamtime the DAQ used ten AMANEQ boards: one MIKUMARI root, one trigger receiver, seven HR-TDC boards and one radiation monitor.
+  Nine of them (all except the root) send data.
+
+- Online filters, the live monitor and the web pages for run control were used in production.
+
+Parts that are not finished are listed under [Not yet available](#not-yet-available).
+
+
+## Documentation
+
+| I want to ... | Read |
+|---|---|
+| look up a word or an abbreviation | [Glossary](docs/glossary.md) |
+| try the software without any board | [Quick start](docs/quick-start.md) |
+| understand how data flows from the boards to a file | [How the DAQ works](docs/how-it-works.md) |
+| build NestDAQ and the E88 devices | [nestdaq/README.md](nestdaq/README.md) |
+| check the boards and take runs | [run-control/README.md](run-control/README.md) |
+| configure or monitor the AMANEQ boards | [amaneq/README.md](amaneq/README.md) |
+| set the HUL trigger and the matrix trigger | [hul/README.md](hul/README.md) |
+| choose or change an online filter | [online-filter/README.md](online-filter/README.md) |
+| check a recorded file, or diagnose the network and the disk | [tools/README.md](tools/README.md) |
+| make or install a release | [Releases](tools/README.md#releases) |
+| run the unit tests | [tests/README.md](tests/README.md) |
+| fill in the host-specific settings | [config/README.md](config/README.md) |
+| read what happened on a given day of data taking | [Logbook](docs/logbook/) |
+
+
+## Shortest path
+
+You need Git and Python 3.8 or newer with PyYAML. No board and no NestDAQ installation are needed for these steps.
+
+```bash
+git clone --recurse-submodules https://github.com/jparc-saphire/e88daq.git
+cd e88daq
+python3 -m unittest discover -s tests
+```
+
+The last line runs the unit tests. It ends with `OK` when everything works.
+
+The [quick start](docs/quick-start.md) explains each step and continues with a recorded run file.
+
+
+## Repository layout
+
+```
+e88daq/
+├── nestdaq/          builds NestDAQ and runs the chain of DAQ processes
+├── run-control/      checks the boards and takes runs (daqctl.py, session page)
+├── amaneq/           tools and settings for the AMANEQ boards
+├── hul/              tools and settings for the HUL trigger and the matrix trigger
+├── online-filter/    filters that keep a selected part of the data during a run
+├── online-analyzer/  live monitor (a separate repository, pinned as a submodule)
+├── tools/            offline checks, diagnostics, releases, data copy
+├── tests/            unit tests (no board needed)
+├── config/           templates of the host-specific settings
+├── manifests/        pinned versions of the software used from other repositories
+└── docs/             quick start, glossary, how the DAQ works, logbook
+```
+
+Software developed in other repositories (FPGA firmware, NestDAQ, the online analyzer) is not copied here.
+Its exact version is pinned in `manifests/` or as a submodule, so one commit of this repository identifies everything used in a run.
+
+
+## Requirements
+
+- Linux (the DAQ hosts run a RHEL-compatible distribution).
+- Git and Python 3.8 or newer with PyYAML, for the tests and the offline tools.
+- A C++ compiler, CMake and the libraries listed in [nestdaq/README.md](nestdaq/README.md), to build NestDAQ and the devices.
+- Network access to the boards, only for taking real data.
+
+
+## Host-specific settings
+
+Never commit IP addresses, MAC addresses, host names, ports, passwords, keys or data files.
+
+Copy a template from `config/*.example` to `config/local/`, which Git ignores, and edit the copy there.
+See [config/README.md](config/README.md).
+
+
+## Not yet available
+
+- `nestdaq/topology/` does not yet hold alternative device chains; the chain is set by the setup file instead.
+- Saving the HUL matrix trigger settings with each run is not automatic yet. The HUL trigger settings are saved.
+
+
+## Contact and license
+
+Questions and problems: open an issue in this repository.
+
+The web controller page `nestdaq/webctl/daq-webctl.html` is based on the NestDAQ page and keeps its MIT License (`nestdaq/webctl/LICENSE-nestdaq`).
