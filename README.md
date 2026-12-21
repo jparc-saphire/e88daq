@@ -62,10 +62,4 @@ Under construction. The TimeFrameBuilder chain takes any number of data sources 
 (the B2TT receiver and one Str-HRTDC board, and an eight-source chain); live operation with these scripts is not tested yet.
 Live monitoring samples a separate TimeFrameBuilder output in both recording modes. Filters use their own side output.
 Rebuild TimeFrameBuilder with the current patches before enabling monitoring (see [nestdaq](nestdaq/README.md)).
-The HUL trigger tools write and read back the registers; they have been tested against a loopback responder and on the board, where every read-back value matched.
 The 2D matrix tools are being added. See [run control](run-control/README.md#optional-run-summary-in-google-sheets) for the optional run list exporter and [Discord notifications](run-control/README.md#optional-discord-data-taking-notifications).
-The mezzanine scaler monitor (amaneq/monitor) passed loopback tests and a bounded two-snapshot test of fourteen mezzanines.
-Collection took about 0.103 seconds per cycle. Optional runtime parameter mapping and a separate file-based heartbeat
-observer are available; the latter reuses the online analyzer format library. Continuous operation and its effect on an active DAQ have not been verified.
-
-Board preparation checks the route/source and firmware registers directly. It does not require a cached ARP entry or a matching configured MAC address, so a replacement board can use the same endpoint.
